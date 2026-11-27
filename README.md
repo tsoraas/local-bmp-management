@@ -1,14 +1,14 @@
-# BMP Backup Manager
+# Local BMP Management
 
-A small web app for backing up and restoring the local BMP instances that run in Docker
-(the ones started with bmp-local, e.g. `deployment-dev` and `deployment-qa`).
+A small web app, in Corporater's brand style, for running, backing up and restoring the local
+BMP instances in Docker (the ones started with bmp-local, e.g. `deployment-dev` and `deployment-qa`).
 
 Open http://localhost:8096
 
 ## Start and stop
 
 ```
-docker compose up -d --build   # start (or rebuild after a change)
+docker compose up -d --build   # start (or rebuild after a change); compose project local-bmp-management
 docker compose down            # stop; backups stay in the bmp-backups volume
 ```
 
@@ -17,6 +17,15 @@ docker compose down            # stop; backups stay in the bmp-backups volume
 - **Finds instances by itself.** Every container running a `bmp-internal` image whose
   `/home/corpo/BMP/CorporaterData` is on a named volume. New bmp-local instances show up
   without any setup.
+- **Instance cards**: Open BMP link, live health (ready / starting / stopped, from
+  `/sys/health/ready`), version, start time, Java memory, extra modules, feature toggles,
+  Restart / Stop / Start, and the last 300 log lines.
+- **Change memory**: sets `-Xmx` in the instance's `~/.bmp-local/instances/<name>/bmp.env`
+  (keeps a `bmp.env.bak-<time>` copy, changes nothing else in the file) and recreates the BMP
+  container with bmp-local's own `compose.yaml` (`docker compose up -d --no-deps bmp`). The data
+  volume, port and network stay. The app mounts `~/.bmp-local` and bmp-local's tool folder for this.
+  After a change the container's compose labels point at the app's copy of the tool folder;
+  `bmp_local.py up` recreates the container once, which is harmless.
 - **Backup.** Stops BMP, packs the data volume into `bmp-backups/<instance>/<UTC time>.tar.gz`
   with a short-lived `alpine` container, starts BMP again. BMP is down for a few seconds.
   A `.json` file next to each backup holds the note, BMP image version and size.
@@ -63,4 +72,6 @@ docker run --rm -v bmp-backups:/b -v "%cd%":/out alpine cp -r /b /out/bmp-backup
 
 - `app/main.py` – API (FastAPI) and backup/restore logic
 - `app/static/index.html` – the page
+- `app/static/brand/` – Corporater wordmark and logomark, Plus Jakarta Sans (SIL OFL, licence
+  file included), copied from the Corporater brand 3.0 assets
 - `docker-compose.yml`, `Dockerfile`, `requirements.txt`

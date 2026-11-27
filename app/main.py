@@ -1,4 +1,4 @@
-"""BMP Backup Manager: back up and restore local BMP instances running in Docker.
+"""Local BMP Management: run, back up and restore local BMP instances running in Docker.
 
 Each BMP instance (started by bmp-local) keeps its whole store on one volume mounted at
 /home/corpo/BMP/CorporaterData. A backup stops BMP, tars that volume into the bmp-backups volume
@@ -9,9 +9,11 @@ target first, then empties the target volume and unpacks the chosen backup into 
 import datetime as dt
 import gzip
 import json
+import mimetypes
 import os
 import re
 import shutil
+import subprocess
 import tarfile
 import threading
 import time
@@ -37,8 +39,10 @@ UPLOAD_GROUP = "uploaded"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
 ID_RE = re.compile(r"^\d{8}-\d{6}(-\d{1,3})?$")
 
+mimetypes.add_type("font/woff2", ".woff2")  # the slim image does not know it; the page's brand font
+
 client = docker.from_env()
-app = FastAPI(title="BMP Backup Manager")
+app = FastAPI(title="Local BMP Management")
 
 # ---------------------------------------------------------------- jobs
 
@@ -132,6 +136,8 @@ def discover(details: bool = False) -> dict[str, dict]:
             "version": image.rsplit(":", 1)[-1] if ":" in image.rsplit("/", 1)[-1] else "",
             "status": c.status,
             "port": port,
+            "project": project,
+            "compose_dir": labels.get("com.docker.compose.project.working_dir", ""),
         }
         if details:
             xmx = re.search(r"-Xmx(\d+[kKmMgG]?)", _env(c, "JAVA_TOOL_OPTIONS"))
@@ -142,12 +148,128 @@ def discover(details: bool = False) -> dict[str, dict]:
                 "features": sorted(f.strip() for f in _env(c, "CORPO_FEATURE_TOGGLE").split(",") if f.strip()),
                 "access_policies": _env(c, "CORPO_ACCESS_POLICY_ENABLED").lower() == "true",
                 "memory": xmx.group(1).upper() if xmx else "",
+                "memory_editable": _memory_setup(inst)[0] is not None,
+                "bmp_modules": _bmp_modules(inst),
                 "started_at": c.attrs["State"].get("StartedAt") if c.status == "running" else None,
                 "modules": sorted({(o.attrs["Config"].get("Labels") or {}).get("com.docker.compose.service", o.name)
                                    + ("" if o.status == "running" else f" ({o.status})") for o in others}),
             })
         found[name] = inst
     return found
+
+
+# ---------------------------------------------------------------- memory (bmp-local instances)
+
+BMP_LOCAL_DIR = Path(os.environ.get("BMP_LOCAL_DIR", "/bmp-local"))
+BMP_TOOLS_DIR = Path(os.environ.get("BMP_TOOLS_DIR", "/bmp-tools"))
+HEAP_RE = re.compile(r"^(\d{3,6}M|\d{1,2}G)$")
+
+
+def _memory_setup(inst: dict) -> tuple[Path | None, Path | None]:
+    """(instance folder, compose folder) inside this container, or (None, None) when the
+    instance was not started by bmp-local or its files are not mounted."""
+    project = inst.get("project")
+    if not project or not NAME_RE.match(project):
+        return None, None
+    inst_dir = BMP_LOCAL_DIR / "instances" / project
+    if not (inst_dir / "bmp.env").is_file() or not (inst_dir / ".env").is_file():
+        return None, None
+    # The label holds the host path (C:\...\tools\tools__bmp-local\<hash>), or ours after a change.
+    wd = inst.get("compose_dir", "").replace("\\", "/")
+    if wd.startswith(str(BMP_TOOLS_DIR) + "/"):
+        compose_dir = Path(wd)
+    else:
+        i = wd.find("tools__bmp-local/")
+        compose_dir = BMP_TOOLS_DIR / wd[i:] if i >= 0 else None
+    if not compose_dir or ".." in compose_dir.parts or not (compose_dir / "compose.yaml").is_file():
+        return None, None
+    return inst_dir, compose_dir
+
+
+def _bmp_modules(inst: dict) -> list[str]:
+    """The modules bmp-local started the instance with (BMP_MODULES in its .env)."""
+    inst_dir, _ = _memory_setup(inst)
+    if not inst_dir:
+        return []
+    for ln in (inst_dir / ".env").read_text(encoding="utf-8").splitlines():
+        if ln.startswith("BMP_MODULES="):
+            return [m for m in ln.partition("=")[2].split(",") if m]
+    return []
+
+
+def _set_heap_line(text: str, heap: str) -> str:
+    """Set -Xmx in the JAVA_TOOL_OPTIONS line, keeping any other options on it."""
+    lines, done = text.splitlines(), False
+    for n, ln in enumerate(lines):
+        if ln.startswith("JAVA_TOOL_OPTIONS="):
+            opts = ln.partition("=")[2]
+            opts = re.sub(r"-Xmx\S+", f"-Xmx{heap}", opts) if "-Xmx" in opts else f"{opts} -Xmx{heap}".strip()
+            lines[n], done = f"JAVA_TOOL_OPTIONS={opts}", True
+    if not done:
+        lines.append(f"JAVA_TOOL_OPTIONS=-Xmx{heap}")
+    return "\n".join(lines) + "\n"
+
+
+def _set_kv_line(text: str, key: str, value: str) -> str:
+    """Set KEY=value in an env file, replacing the existing line or adding one."""
+    lines, done = text.splitlines(), False
+    for n, ln in enumerate(lines):
+        if ln.startswith(f"{key}="):
+            lines[n], done = f"{key}={value}", True
+    if not done:
+        lines.append(f"{key}={value}")
+    return "\n".join(lines) + "\n"
+
+
+def do_set_memory(job: dict, inst: dict, heap: str) -> None:
+    _update_bmp_env(job, inst, lambda text: _set_heap_line(text, heap), f"Set Java memory to {heap}")
+
+
+def do_set_toggles(job: dict, inst: dict, toggles: list[str], access_policies: bool) -> None:
+    def change(text: str) -> str:
+        # keep the order the file already has; new toggles go at the end
+        line = next((ln for ln in text.splitlines() if ln.startswith("CORPO_FEATURE_TOGGLE=")), "=")
+        existing = [t for t in line.partition("=")[2].split(",") if t]
+        ordered = [t for t in existing if t in toggles] + [t for t in toggles if t not in existing]
+        text = _set_kv_line(text, "CORPO_FEATURE_TOGGLE", ",".join(ordered))
+        has_line = any(ln.startswith("CORPO_ACCESS_POLICY_ENABLED=") for ln in text.splitlines())
+        if access_policies or has_line:  # off and not set: leave the file alone (BMP's default is off)
+            text = _set_kv_line(text, "CORPO_ACCESS_POLICY_ENABLED", "true" if access_policies else "false")
+        return text
+    old = set(_get_instance(inst["name"], details=True).get("features") or [])
+    added, removed = sorted(set(toggles) - old), sorted(old - set(toggles))
+    what = "; ".join(filter(None, [f"added {', '.join(added)}" if added else "",
+                                   f"removed {', '.join(removed)}" if removed else "",
+                                   f"access policies {'on' if access_policies else 'off'}"]))
+    _update_bmp_env(job, inst, change, f"Feature toggles: {what}")
+
+
+def _update_bmp_env(job: dict, inst: dict, change, what: str) -> None:
+    """Change the instance's bmp-local bmp.env (keeping a copy) and recreate its BMP container."""
+    inst_dir, compose_dir = _memory_setup(inst)
+    if not inst_dir:
+        raise RuntimeError("this instance's bmp-local files are not available to the app")
+    bmp_env = inst_dir / "bmp.env"
+    old = bmp_env.read_text(encoding="utf-8")
+    backup = inst_dir / f"bmp.env.bak-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    backup.write_text(old, encoding="utf-8")
+    bmp_env.write_text(change(old), encoding="utf-8")
+    _log(job, f"{what} in bmp.env (copy of the old file: {backup.name}).")
+    cmd =["docker", "compose", "-p", inst["project"], "--env-file", str(inst_dir / ".env"),
+           "-f", str(compose_dir / "compose.yaml"), "up", "-d", "--no-deps", "bmp"]
+    # The .env file names the Windows path of the instance folder; point compose at ours.
+    env = {**os.environ, "BMP_INSTANCE_DIR": str(inst_dir)}
+    _log(job, f"Recreating {inst['container']} with the new setting (the data volume is kept) ...")
+    since = int(time.time()) - 1
+    res = subprocess.run(cmd, cwd=compose_dir, env=env, capture_output=True, text=True, timeout=600)
+    out = (res.stdout + res.stderr).strip()
+    if out:
+        _log(job, out[-1500:])
+    if res.returncode != 0:
+        bmp_env.write_text(old, encoding="utf-8")
+        raise RuntimeError(f"docker compose failed (exit {res.returncode}); bmp.env put back as it was")
+    new = _get_instance(inst["name"])
+    _wait_ready(job, client.containers.get(new["container_id"]), timeout=1800, since=since)
 
 
 def _health(inst: dict) -> str:
@@ -162,8 +284,8 @@ def _health(inst: dict) -> str:
     return "ready" if status == 200 else "starting" if status in (0, 503) else "unknown"
 
 
-def _get_instance(name: str) -> dict:
-    inst = discover().get(name)
+def _get_instance(name: str, details: bool = False) -> dict:
+    inst = discover(details).get(name)
     if not inst:
         raise HTTPException(404, f"No BMP instance named {name}.")
     return inst
@@ -528,6 +650,75 @@ def api_power(name: str, action: str):
         raise HTTPException(400, "Unknown action.")
     inst = _get_instance(_check_name(name, "instance"))
     return _start_job(action, name, f"{action.capitalize()} {name}", _do_power, inst, action)
+
+
+class MemoryRequest(BaseModel):
+    heap: str
+
+
+@app.post("/api/instances/{name}/memory")
+def api_memory(name: str, req: MemoryRequest):
+    heap = req.heap.strip().upper()
+    if not HEAP_RE.match(heap):
+        raise HTTPException(400, "Memory must look like 4096M or 8G.")
+    inst = _get_instance(_check_name(name, "instance"))
+    if not _memory_setup(inst)[0]:
+        raise HTTPException(400, "This instance was not started by bmp-local, or its files are not mounted.")
+    return _start_job("memory", name, f"Set memory of {name} to {heap}", do_set_memory, inst, heap)
+
+
+TOGGLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,59}$")
+# bmp-local's module -> toggles (ALL_MODULES in bmp_local.py): the toggle needs that module's service.
+MODULE_TOGGLES = {"workflows": ["hummingbird"], "rabbit": ["rabbit"], "viewcache": ["viewcache"],
+                  "nodedata": ["batching_json"], "auth": ["tokenAuthentication"],
+                  "forms": ["kestrel", "kestrel-next", "kestrel-integration"], "notifications": ["pigeon"],
+                  "builder": ["applicationBuilder"], "starling": ["starling", "starling-rabbitmq"]}
+
+
+class TogglesRequest(BaseModel):
+    toggles: list[str]
+    access_policies: bool = False
+
+
+@app.get("/api/toggles")
+def api_toggle_catalog():
+    """Toggles to offer: bmp-local's defaults, the module toggles, and every toggle an instance uses."""
+    defaults: list[str] = []
+    insts = discover(details=True).values()
+    for inst in insts:
+        _, compose_dir = _memory_setup(inst)
+        f = compose_dir / "feature-toggles.txt" if compose_dir else None
+        if f and f.is_file():
+            for ln in f.read_text(encoding="utf-8").splitlines():
+                if not ln.strip().startswith("#"):
+                    defaults += [t.strip() for t in ln.split(",") if TOGGLE_RE.match(t.strip())]
+            break
+    needs = {t: m for m, ts in MODULE_TOGGLES.items() for t in ts}
+    used = sorted({t for i in insts for t in i.get("features") or []})
+    names = sorted(set(defaults) | set(needs) | set(used), key=str.lower)
+    return [{"name": t, "default": t in defaults, "module": needs.get(t, "")} for t in names]
+
+
+@app.post("/api/instances/{name}/toggles")
+def api_toggles(name: str, req: TogglesRequest):
+    toggles = []
+    for t in req.toggles:
+        t = t.strip()
+        if not TOGGLE_RE.match(t):
+            raise HTTPException(400, f"Not a valid toggle name: {t[:60]}")
+        if t not in toggles:
+            toggles.append(t)
+    inst = _get_instance(_check_name(name, "instance"))
+    if not _memory_setup(inst)[0]:
+        raise HTTPException(400, "This instance was not started by bmp-local, or its files are not mounted.")
+    return _start_job("toggles", name, f"Change feature toggles of {name}", do_set_toggles,
+                      inst, toggles, req.access_policies)
+
+
+@app.get("/api/host")
+def api_host():
+    info = client.info()
+    return {"mem_total": info.get("MemTotal"), "cpus": info.get("NCPU")}
 
 
 @app.get("/api/instances/{name}/logs", response_class=PlainTextResponse)

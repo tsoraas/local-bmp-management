@@ -1,7 +1,7 @@
-# BMP Backup Manager: http://localhost:8096
+# Local BMP Management: http://localhost:8096
 # Needs the Docker socket to stop/start BMP containers and run the tar helper.
 # Bound to 127.0.0.1 only: anyone who reaches this port controls Docker.
-name: bmp-backup
+name: local-bmp-management
 
 services:
   app:
@@ -11,9 +11,15 @@ services:
       - "127.0.0.1:8096:8000"
     environment:
       BACKUP_VOLUME: bmp-backups
+      BMP_LOCAL_DIR: /bmp-local
+      BMP_TOOLS_DIR: /bmp-tools
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - bmp-backups:/backups
+      # bmp-local's per-instance settings (bmp.env holds the Java memory) - read and written
+      - ${USERPROFILE}/.bmp-local:/bmp-local
+      # bmp-local's compose files, used to recreate a BMP container - read only
+      - ${USERPROFILE}/.claude/plugins/data/bmp-inline/knowledge-cache/tools:/bmp-tools:ro
 
 volumes:
   bmp-backups:

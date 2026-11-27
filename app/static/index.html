@@ -3,28 +3,47 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BMP Backups</title>
+<title>Local BMP Management</title>
+<link rel="icon" type="image/svg+xml" href="brand/Corporater_Logomark_Square_Navy.svg">
 <style>
+  /* Corporater Brand 3.0: Plus Jakarta Sans (SIL OFL, brand/PlusJakartaSans-OFL.txt) and the 3.0 palette. */
+  @font-face {
+    font-family: "Plus Jakarta Sans"; src: url("brand/PlusJakartaSans-var.woff2") format("woff2");
+    font-weight: 200 800; font-style: normal; font-display: swap;
+  }
   :root {
-    --bg: #f5f6f8; --card: #fff; --text: #1d2330; --muted: #667085; --line: #e3e6eb;
-    --accent: #1f5fbf; --accent-text: #fff; --ok: #1a7f4b; --warn: #a15c00; --bad: #b42318;
-    --accent-soft: rgba(31, 95, 191, .07);
+    /* brand palette */
+    --blue-50: #E8F2FB; --blue-100: #CFE5F7; --blue-200: #A0C9EC; --blue-400: #66A7E1; --blue-500: #0F87D6;
+    --blue-600: #046DB6; --blue-700: #024780; --blue-800: #002E5C; --blue-900: #001B36;
+    --neutral-50: #F7F9FA; --neutral-300: #D5D8DD; --neutral-600: #5C6470; --neutral-900: #17191C;
+    /* light theme */
+    --bg: var(--neutral-50); --card: #FFFFFF; --text: var(--neutral-900); --muted: var(--neutral-600);
+    --line: var(--neutral-300); --accent: var(--blue-600); --accent-hover: var(--blue-700); --accent-text: #FFFFFF;
+    --ok: #0F6B4D; --warn: #9A6100; --bad: #C2290A; --accent-soft: var(--blue-50);
+    --head-bg: var(--blue-800);
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #14171c; --card: #1d2128; --text: #e6e8ec; --muted: #9aa3b2; --line: #2e333c;
-      --accent: #5b9cf5; --accent-text: #0d1117; --ok: #4ac487; --warn: #e0a243; --bad: #f0786c;
-      --accent-soft: rgba(91, 156, 245, .08);
+      --bg: var(--blue-900); --card: #062848; --text: #EEF3F8; --muted: #9DB3C9; --line: #1C4470;
+      --accent: var(--blue-400); --accent-hover: var(--blue-200); --accent-text: var(--blue-900);
+      --ok: #4CC79A; --warn: #FCC64D; --bad: #FF8A70; --accent-soft: rgba(102, 167, 225, .10);
+      --head-bg: #00142A;
     }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
-         font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
-  header { padding: 18px 24px 6px; }
-  h1 { margin: 0; font-size: 20px; }
+         font: 14px/1.5 "Plus Jakarta Sans", Aptos, "Segoe UI", Calibri, sans-serif; }
+  button, input, select { font-family: inherit; }
+  header.brandbar { background: var(--head-bg); color: #FFFFFF; padding: 14px 24px;
+                    display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+  header.brandbar img { height: 30px; width: auto; display: block; }
+  header.brandbar .divider { width: 1px; height: 30px; background: rgba(255,255,255,.25); }
+  h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: .1px; }
+  header.brandbar p { margin: 2px 0 0; color: var(--blue-200); font-size: 12.5px; }
   a, a:visited { color: var(--accent); }
   a:hover { text-decoration: none; }
-  header p { margin: 4px 0 0; color: var(--muted); }
+  button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  h2 { font-weight: 700; }
   main { padding: 12px 24px 40px; }
   /* Wide screens: instances, upload and jobs on the left, backups on the right. */
   .layout { display: grid; grid-template-columns: 1fr; gap: 0 24px; }
@@ -52,9 +71,46 @@
   .facts { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; margin: 8px 0; font-size: 12.5px; }
   .facts dt { color: var(--muted); }
   .facts dd { margin: 0; word-break: break-all; }
-  details { margin: 6px 0 2px; }
-  summary { cursor: pointer; font-size: 12.5px; color: var(--muted); font-weight: 600; }
-  .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+  /* Card body: facts left, feature toggles right; stacks when the card is narrow. */
+  .cardcols { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px 20px;
+              margin: 8px 0 4px; align-items: start; }
+  .cardcols .facts { margin: 0; }
+  .featcol { min-width: 0; }
+  .sechead { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 24px 0 10px; }
+  .sechead h2 { margin: 0; }
+  dialog.upload { width: min(640px, calc(100vw - 32px)); }
+  dialog.upload .upcard { border: 0; padding: 0; margin-top: 12px; max-width: none; background: transparent; }
+  .dlghead { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .card h3 { align-items: center; }
+  .cardtools { display: flex; align-items: center; gap: 8px; }
+  .menuwrap { position: relative; }
+  button.kebab { padding: 0 8px; font-size: 18px; line-height: 26px; font-weight: 700; border-color: transparent;
+                 background: transparent; color: var(--muted); }
+  button.kebab:hover, button.kebab[aria-expanded="true"] { background: var(--accent-soft); color: var(--text);
+                 border-color: var(--line); }
+  .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 180px; padding: 4px;
+          background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+          box-shadow: 0 8px 24px rgba(0, 27, 54, .18); }
+  .menu[hidden] { display: none; }
+  .menu button { display: block; width: 100%; text-align: left; border: 0; background: transparent;
+                 padding: 7px 10px; font-size: 13px; font-weight: 500; border-radius: 5px; }
+  .menu button:hover:not(:disabled), .menu button:focus-visible { background: var(--accent-soft); outline: none; }
+  .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
+  dialog.toggles { width: min(620px, calc(100vw - 32px)); }
+  .tglist { margin-top: 10px; max-height: 46vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px;
+            padding: 4px 0; background: var(--bg); }
+  label.tgitem { display: flex; align-items: baseline; gap: 10px; margin: 0; padding: 5px 12px; font-weight: 400;
+                 cursor: pointer; }
+  label.tgitem:hover { background: var(--accent-soft); }
+  label.tgitem[hidden] { display: none; }
+  label.tgitem input { accent-color: var(--accent); flex: none; }
+  .tgname { font-weight: 600; }
+  label.tgap { margin-top: 10px; padding-left: 0; }
+  .needs { color: var(--warn); }
+  button.mini { padding: 1px 8px; font-size: 11.5px; margin-left: 6px; }
+  .feathead { font-size: 12.5px; color: var(--muted); font-weight: 600; }
+  .featcol .chips { max-height: 150px; overflow-y: auto; align-content: flex-start; }
+  .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
   .chip { font-size: 11.5px; padding: 2px 8px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); }
   .chip.on { border-color: var(--ok); color: var(--ok); }
   dialog.wide { width: min(1100px, calc(100vw - 32px)); }
@@ -119,17 +175,26 @@
   .warn { color: var(--warn); margin-top: 8px; }
   #toast { position: fixed; bottom: 16px; right: 16px; max-width: 420px; background: var(--card);
            border: 1px solid var(--bad); color: var(--bad); border-radius: 8px; padding: 10px 14px; display: none; }
-  @media (max-width: 600px) { header, main { padding-left: 16px; padding-right: 16px; } }
+  @media (max-width: 600px) { header.brandbar, main { padding-left: 16px; padding-right: 16px; } }
+  .card, .tablewrap, .job { box-shadow: 0 1px 2px rgba(0, 46, 92, .06); }
+  th { text-transform: uppercase; letter-spacing: .4px; font-size: 11px; }
 </style>
 </head>
 <body>
-<header>
-  <h1>BMP Backups</h1>
-  <p>Back up and restore the local BMP instances in Docker. A backup stops BMP for a short while and starts it again.</p>
+<header class="brandbar">
+  <img src="brand/Corporater_Logo_WhiteAndBlue.svg" alt="Corporater">
+  <span class="divider" aria-hidden="true"></span>
+  <div>
+    <h1>Local BMP Management</h1>
+    <p>Run, back up and restore the BMP instances in Docker on this PC.</p>
+  </div>
 </header>
 <main class="layout">
  <section class="col-right" aria-label="Backups">
-  <h2>Backups</h2>
+  <div class="sechead">
+    <h2>Backups</h2>
+    <button class="primary" type="button" id="openUpload">Upload backup…</button>
+  </div>
   <div class="tablewrap">
     <table>
       <thead><tr><th>Created</th><th>From</th><th>Size</th><th>BMP version</th><th>Note</th><th></th></tr></thead>
@@ -142,7 +207,16 @@
   <h2>Instances</h2>
   <div id="instances" class="cards"><div class="empty">Loading…</div></div>
 
-  <h2>Upload a backup</h2>
+  <h2>Recent jobs</h2>
+  <div id="jobs"><div class="empty">No jobs yet.</div></div>
+ </section>
+</main>
+
+<dialog id="upDlg" class="upload">
+  <div class="dlghead">
+    <h3 style="margin:0">Upload a backup</h3>
+    <button type="button" id="upClose" aria-label="Close">Close</button>
+  </div>
   <div class="upcard">
     <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose a backup file to upload">
       <strong>Drop a backup file here, or click to choose</strong>
@@ -167,11 +241,8 @@
     </div>
     <div class="upmsg" id="upmsg"></div>
   </div>
-
-  <h2>Recent jobs</h2>
-  <div id="jobs"><div class="empty">No jobs yet.</div></div>
- </section>
-</main>
+  <p class="meta">You can close this window while a file uploads; the button above the backups shows how far it is.</p>
+</dialog>
 
 <dialog id="restoreDlg">
   <form method="dialog" id="restoreForm">
@@ -187,6 +258,60 @@
     <div class="row">
       <button type="button" id="restoreCancel">Cancel</button>
       <button type="submit" class="primary" id="restoreGo" disabled>Restore</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="memDlg">
+  <form method="dialog" id="memForm">
+    <h3 style="margin:0" id="memTitle">Memory</h3>
+    <label for="memSelect">Java memory (maximum heap)</label>
+    <select id="memSelect"></select>
+    <p class="meta" id="memInfo"></p>
+    <div class="warn" id="memWarn"></div>
+    <p class="meta">The app changes <code>-Xmx</code> in the instance's bmp-local <code>bmp.env</code> (a copy of the old file is kept)
+      and recreates the BMP container. Data stays. BMP is down for about a minute; a stopped instance is started.</p>
+    <div class="row">
+      <button type="button" id="memCancel">Cancel</button>
+      <button type="submit" class="primary" id="memGo">Change and restart</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="bkDlg">
+  <form method="dialog" id="bkForm">
+    <h3 style="margin:0" id="bkTitle">Back up</h3>
+    <label for="bkNote">Note</label>
+    <input type="text" id="bkNote" placeholder="e.g. before GRC 3.7 deploy" style="width:100%" maxlength="500">
+    <p class="meta">BMP stops for a short while, its data volume is copied, then BMP starts again.</p>
+    <div class="row">
+      <button type="button" id="bkCancel">Cancel</button>
+      <button type="submit" class="primary" id="bkGo">Back up now</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="tgDlg" class="toggles">
+  <form method="dialog" id="tgForm">
+    <h3 style="margin:0" id="tgTitle">Feature toggles</h3>
+    <div class="row">
+      <input type="text" id="tgFilter" placeholder="Filter toggles" aria-label="Filter toggles">
+      <span class="meta" id="tgCount" style="align-self:center;white-space:nowrap"></span>
+    </div>
+    <div class="tglist" id="tgList"></div>
+    <div class="row">
+      <input type="text" id="tgAdd" placeholder="Add another toggle by name" aria-label="Add another toggle by name">
+      <button type="button" id="tgAddBtn">Add</button>
+    </div>
+    <label class="tgitem tgap"><input type="checkbox" id="tgAccess">
+      <span class="tgname">Enforce access policies</span><span class="meta">CORPO_ACCESS_POLICY_ENABLED</span></label>
+    <p class="meta" id="tgSummary"></p>
+    <p class="meta">The app writes <code>CORPO_FEATURE_TOGGLE</code> in the instance's bmp-local <code>bmp.env</code>
+      (a copy of the old file is kept) and recreates the BMP container. Data stays. BMP is down for about a minute;
+      a stopped instance is started. A toggle that needs a module only works when that module runs.</p>
+    <div class="row">
+      <button type="button" id="tgCancel">Cancel</button>
+      <button type="submit" class="primary" id="tgGo" disabled>Save and restart</button>
     </div>
   </form>
 </dialog>
@@ -223,9 +348,10 @@ function fmtSize(n) {
   if (n >= 1073741824) return (n / 1073741824).toFixed(1) + " GB";
   return n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
 }
-function toast(msg) {
+function toast(msg, ok) {
   const t = document.getElementById("toast");
   t.textContent = msg; t.style.display = "block";
+  t.style.color = t.style.borderColor = ok ? "var(--ok)" : "var(--bad)";
   clearTimeout(toast.timer); toast.timer = setTimeout(() => { t.style.display = "none"; }, 6000);
 }
 async function api(method, url, body) {
@@ -238,6 +364,12 @@ async function api(method, url, body) {
   return data;
 }
 
+function fmtXmx(v) {
+  const m = /^(\d+)([KMG]?)$/.exec(v || "");
+  if (!m) return v;
+  const mb = m[2] === "G" ? +m[1] * 1024 : m[2] === "K" ? +m[1] / 1024 : m[2] === "M" ? +m[1] : +m[1] / 1048576;
+  return mb >= 1024 ? `${+(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
+}
 function fmtAgo(iso) {
   if (!iso) return "";
   const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
@@ -251,8 +383,6 @@ const HEALTH = { ready: ["running", "ready"], starting: ["busy", "starting…"],
 function renderInstances() {
   const el = document.getElementById("instances");
   if (!state.instances.length) { el.innerHTML = '<div class="empty">No BMP containers found.</div>'; return; }
-  // keep open feature lists open across re-renders
-  const open = new Set([...document.querySelectorAll("details[data-feat][open]")].map(d => d.dataset.feat));
   el.innerHTML = state.instances.map(i => {
     const [cls, label] = i.busy ? ["busy", "working…"] : (HEALTH[i.health] || HEALTH.unknown);
     const n = esc(i.name);
@@ -263,7 +393,8 @@ function renderInstances() {
     const facts = [
       ["Version", esc(i.version)],
       ["Started", running ? esc(fmtAgo(i.started_at)) : "not running"],
-      ["Memory", i.memory ? esc(i.memory) + " (Java max)" : "default"],
+      ["Memory", (i.memory ? esc(fmtXmx(i.memory)) + " (Java max)" : "default")
+        + (i.memory_editable ? ` <button class="mini" data-memory="${n}" ${i.busy ? "disabled" : ""}>Change</button>` : "")],
       ["Modules", i.modules && i.modules.length ? i.modules.map(esc).join(", ") : "none (BMP alone)"],
       ["Volume", esc(i.volume)],
       ["Last backup", esc(fmtDate(i.last_backup))],
@@ -272,26 +403,140 @@ function renderInstances() {
     const chips = feats.map(f => `<span class="chip">${esc(f)}</span>`).join("")
       + (i.access_policies ? '<span class="chip on">access policies enforced</span>' : "");
     return `<div class="card">
-      <h3><span>${n}</span><span class="pill ${cls}">${label}</span></h3>
+      <h3><span>${n}</span>
+        <span class="cardtools">
+          <span class="pill ${cls}">${label}</span>
+          <span class="menuwrap">
+            <button class="kebab" data-menu="${n}" aria-haspopup="menu" aria-expanded="false"
+                    aria-label="Actions for ${n}" title="Actions">⋮</button>
+            <div class="menu" role="menu" data-menufor="${n}" hidden>
+              <button role="menuitem" data-backup="${n}" ${i.busy ? "disabled" : ""}>Back up now…</button>
+              <hr>
+              ${running
+                ? `<button role="menuitem" data-power="restart" data-inst="${n}" ${i.busy ? "disabled" : ""}>Restart</button>
+                   <button role="menuitem" data-power="stop" data-inst="${n}" ${i.busy ? "disabled" : ""}>Stop</button>`
+                : `<button role="menuitem" data-power="start" data-inst="${n}" ${i.busy ? "disabled" : ""}>Start</button>`}
+              <hr>
+              <button role="menuitem" data-logs="${n}">Show log</button>
+            </div>
+          </span>
+        </span>
+      </h3>
       <div class="webrow">${web}</div>
-      <dl class="facts">${facts}</dl>
-      <details data-feat="${n}" ${open.has(i.name) ? "open" : ""}>
-        <summary>Feature toggles (${feats.length})</summary>
-        <div class="chips">${chips || '<span class="meta">none set</span>'}</div>
-      </details>
-      <div class="row">
-        <button data-power="restart" data-inst="${n}" ${i.busy || !running ? "disabled" : ""}>Restart</button>
-        ${running
-          ? `<button data-power="stop" data-inst="${n}" ${i.busy ? "disabled" : ""}>Stop</button>`
-          : `<button data-power="start" data-inst="${n}" ${i.busy ? "disabled" : ""}>Start</button>`}
-        <button data-logs="${n}">Log</button>
-      </div>
-      <div class="row">
-        <input type="text" placeholder="Note, e.g. before GRC 3.7 deploy" data-note="${n}">
-        <button class="primary" data-backup="${n}" ${i.busy ? "disabled" : ""}>Back up now</button>
+      <div class="cardcols">
+        <dl class="facts">${facts}</dl>
+        <div class="featcol">
+          <div class="feathead">Feature toggles (${feats.length})${i.memory_editable
+            ? ` <button class="mini" data-toggles="${n}" ${i.busy ? "disabled" : ""}>Edit</button>` : ""}</div>
+          <div class="chips">${chips || '<span class="meta">none set</span>'}</div>
+        </div>
       </div>
     </div>`;
   }).join("");
+}
+
+// ---------------------------------------------------------------- feature toggles
+async function openToggles(name) {
+  const inst = state.instances.find(i => i.name === name);
+  if (!inst) return;
+  let catalog = [];
+  try { catalog = await api("GET", "/api/toggles"); } catch (e) { toast(e.message); return; }
+  state.togglesFor = name;
+  state.toggleOrig = new Set(inst.features || []);
+  state.toggleList = catalog;
+  // toggles set on the instance but unknown to the catalogue still show (and stay ticked)
+  for (const f of inst.features || []) if (!catalog.some(c => c.name === f)) catalog.push({ name: f, default: false, module: "" });
+  $("tgTitle").textContent = `Feature toggles for ${name}`;
+  $("tgAccess").checked = !!inst.access_policies;
+  $("tgFilter").value = ""; $("tgAdd").value = "";
+  renderToggleList();
+  $("tgDlg").showModal();
+}
+
+function tgChecked() {
+  return [...document.querySelectorAll("#tgList input[type=checkbox]:checked")].map(c => c.value);
+}
+
+function renderToggleList() {
+  const inst = state.instances.find(i => i.name === state.togglesFor);
+  const mods = new Set(inst.bmp_modules || []);
+  const keep = new Set(document.querySelector("#tgList input") ? tgChecked() : state.toggleOrig);
+  const q = $("tgFilter").value.trim().toLowerCase();
+  const items = state.toggleList.slice().sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  $("tgList").innerHTML = items.map(c => {
+    const hidden = q && !c.name.toLowerCase().includes(q) ? " hidden" : "";
+    const notes = [];
+    if (c.default) notes.push("bmp-local default");
+    if (c.module) notes.push(mods.has(c.module) ? `module ${c.module}` : `<span class="needs">needs module ${esc(c.module)}</span>`);
+    return `<label class="tgitem"${hidden}><input type="checkbox" value="${esc(c.name)}" ${keep.has(c.name) ? "checked" : ""}>
+      <span class="tgname">${esc(c.name)}</span><span class="meta">${notes.join(" · ")}</span></label>`;
+  }).join("");
+  updateToggleSummary();
+}
+
+function updateToggleSummary() {
+  const now = new Set(tgChecked());
+  const added = [...now].filter(t => !state.toggleOrig.has(t));
+  const removed = [...state.toggleOrig].filter(t => !now.has(t));
+  const inst = state.instances.find(i => i.name === state.togglesFor);
+  const apChanged = !!inst.access_policies !== $("tgAccess").checked;
+  const parts = [];
+  if (added.length) parts.push("Adds " + added.join(", "));
+  if (removed.length) parts.push("Removes " + removed.join(", "));
+  if (apChanged) parts.push("Access policies " + ($("tgAccess").checked ? "on" : "off"));
+  $("tgSummary").textContent = parts.length ? parts.join(". ") + "." : "No changes yet.";
+  $("tgCount").textContent = `${now.size} selected`;
+  $("tgGo").disabled = !parts.length || inst.busy;
+}
+
+function addToggle() {
+  const v = $("tgAdd").value.trim();
+  if (!v) return;
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,59}$/.test(v)) { toast("A toggle name has letters, digits, - _ or . only."); return; }
+  if (!state.toggleList.some(c => c.name === v)) state.toggleList.push({ name: v, default: false, module: "" });
+  const checked = new Set(tgChecked()); checked.add(v);
+  renderToggleList();
+  document.querySelectorAll("#tgList input").forEach(c => { c.checked = checked.has(c.value); });
+  $("tgAdd").value = "";
+  updateToggleSummary();
+}
+
+function xmxToMb(v) {
+  const m = /^(\d+)([KMG]?)$/.exec(v || "");
+  if (!m) return 0;
+  return m[2] === "G" ? +m[1] * 1024 : m[2] === "K" ? +m[1] / 1024 : m[2] === "M" ? +m[1] : +m[1] / 1048576;
+}
+
+async function openMemory(name) {
+  const inst = state.instances.find(i => i.name === name);
+  if (!inst) return;
+  state.memoryFor = name;
+  $("memTitle").textContent = `Memory for ${name}`;
+  const cur = xmxToMb(inst.memory);
+  const sizes = [2, 3, 4, 6, 8, 10, 12, 16];
+  $("memSelect").innerHTML = sizes.map(g =>
+    `<option value="${g}G" ${g * 1024 === cur ? "selected" : ""}>${g} GB${g * 1024 === cur ? " (now)" : ""}</option>`).join("");
+  if (!sizes.some(g => g * 1024 === cur)) $("memSelect").value = "4G";
+  let host = state.host;
+  if (!host) { try { host = state.host = await api("GET", "/api/host"); } catch (e) { host = {}; } }
+  state.memOthers = state.instances.filter(i => i.name !== name && i.status === "running")
+    .reduce((s, i) => s + xmxToMb(i.memory), 0);
+  updateMemory();
+  $("memDlg").showModal();
+}
+
+function updateMemory() {
+  const inst = state.instances.find(i => i.name === state.memoryFor);
+  const pick = xmxToMb($("memSelect").value);
+  const totalMb = state.host && state.host.mem_total ? state.host.mem_total / 1048576 : 0;
+  const used = pick + (state.memOthers || 0);
+  let txt = totalMb
+    ? `Docker has ${(totalMb / 1024).toFixed(1)} GB in total. With this choice the running BMP instances may use up to ${(used / 1024).toFixed(1)} GB of Java memory.`
+    : "";
+  $("memWarn").textContent = totalMb && used > totalMb * 0.8
+    ? "That is more than 80 % of Docker's memory: instances can be slow or be killed. Stop another instance, or give Docker more memory in Docker Desktop." : "";
+  $("memInfo").textContent = txt;
+  $("memGo").disabled = !inst || inst.busy || pick === xmxToMb(inst.memory);
 }
 
 async function showLogs(name) {
@@ -347,12 +592,10 @@ function renderJobs() {
 async function refreshAll() {
   try {
     const [inst, backups] = await Promise.all([api("GET", "/api/instances"), api("GET", "/api/backups")]);
-    // keep typed notes across re-renders
-    const notes = {};
-    document.querySelectorAll("[data-note]").forEach(i => { notes[i.dataset.note] = i.value; });
     state.instances = inst; state.backups = backups;
-    renderInstances(); renderBackups();
-    document.querySelectorAll("[data-note]").forEach(i => { if (notes[i.dataset.note]) i.value = notes[i.dataset.note]; });
+    // do not redraw the cards under an open menu; it redraws when the menu closes
+    if (state.openMenu) state.cardsStale = true; else renderInstances();
+    renderBackups();
   } catch (e) { toast(e.message); }
 }
 
@@ -402,18 +645,59 @@ function updateRestore() {
     !inst || inst.busy || document.getElementById("restoreConfirm").value !== target;
 }
 
+const cssq = v => (window.CSS && CSS.escape) ? CSS.escape(v) : String(v).replace(/["\\]/g, "\\$&");
+// ---------------------------------------------------------------- card menu (⋮)
+function closeMenu(focusButton) {
+  if (!state.openMenu) return;
+  const name = state.openMenu;
+  state.openMenu = null;
+  const m = document.querySelector(`.menu[data-menufor="${cssq(name)}"]`);
+  const b = document.querySelector(`.kebab[data-menu="${cssq(name)}"]`);
+  if (m) m.hidden = true;
+  if (b) { b.setAttribute("aria-expanded", "false"); if (focusButton) b.focus(); }
+  if (state.cardsStale) { state.cardsStale = false; renderInstances(); }
+}
+function openMenu(name) {
+  closeMenu();
+  const m = document.querySelector(`.menu[data-menufor="${cssq(name)}"]`);
+  const b = document.querySelector(`.kebab[data-menu="${cssq(name)}"]`);
+  if (!m || !b) return;
+  state.openMenu = name;
+  m.hidden = false; b.setAttribute("aria-expanded", "true");
+  const first = m.querySelector("button:not(:disabled)");
+  if (first) first.focus();
+}
+document.addEventListener("keydown", e => {
+  if (!state.openMenu) return;
+  const items = [...document.querySelectorAll(`.menu[data-menufor="${cssq(state.openMenu)}"] button:not(:disabled)`)];
+  const i = items.indexOf(document.activeElement);
+  if (e.key === "Escape") { e.preventDefault(); closeMenu(true); }
+  else if (e.key === "ArrowDown") { e.preventDefault(); (items[i + 1] || items[0]).focus(); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); (items[i - 1] || items[items.length - 1]).focus(); }
+  else if (e.key === "Tab") closeMenu();
+});
+
+function openBackup(name) {
+  state.backupFor = name;
+  $("bkTitle").textContent = `Back up ${name}`;
+  $("bkNote").value = "";
+  $("bkDlg").showModal();
+  $("bkNote").focus();
+}
+
 document.addEventListener("click", async ev => {
   const t = ev.target.closest("button");
+  // a click anywhere outside the open menu closes it
+  if (state.openMenu && !(t && t.closest(".menuwrap"))) closeMenu();
   if (!t) return;
+  if (t.dataset.menu) {
+    if (state.openMenu === t.dataset.menu) closeMenu(true); else openMenu(t.dataset.menu);
+    return;
+  }
+  if (t.closest(".menu")) closeMenu();
   try {
     if (t.dataset.backup) {
-      const name = t.dataset.backup;
-      const input = document.querySelector(`[data-note="${CSS.escape(name)}"]`);
-      if (!confirm(`Back up ${name}? BMP will stop for a short while.`)) return;
-      t.disabled = true;
-      await api("POST", `/api/instances/${encodeURIComponent(name)}/backup`, { note: input ? input.value : "" });
-      if (input) input.value = "";
-      await refreshJobs(); await refreshAll();
+      openBackup(t.dataset.backup);
     } else if (t.dataset.power) {
       const name = t.dataset.inst, action = t.dataset.power;
       const why = action === "start" ? "" : " Users of this BMP lose their session.";
@@ -421,6 +705,10 @@ document.addEventListener("click", async ev => {
       t.disabled = true;
       await api("POST", `/api/instances/${encodeURIComponent(name)}/power/${action}`);
       await refreshJobs(); await refreshAll();
+    } else if (t.dataset.toggles) {
+      await openToggles(t.dataset.toggles);
+    } else if (t.dataset.memory) {
+      await openMemory(t.dataset.memory);
     } else if (t.dataset.logs) {
       await showLogs(t.dataset.logs);
     } else if (t.dataset.restore) {
@@ -443,6 +731,49 @@ document.addEventListener("click", async ev => {
   } catch (e) { toast(e.message); t.disabled = false; }
 });
 
+document.getElementById("bkCancel").addEventListener("click", () => document.getElementById("bkDlg").close());
+document.getElementById("bkForm").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const name = state.backupFor;
+  try {
+    await api("POST", `/api/instances/${encodeURIComponent(name)}/backup`, { note: document.getElementById("bkNote").value });
+    document.getElementById("bkDlg").close();
+    await refreshJobs(); await refreshAll();
+  } catch (e) { toast(e.message); }
+});
+document.getElementById("tgList").addEventListener("change", updateToggleSummary);
+document.getElementById("tgAccess").addEventListener("change", updateToggleSummary);
+document.getElementById("tgFilter").addEventListener("input", () => {
+  const q = document.getElementById("tgFilter").value.trim().toLowerCase();
+  document.querySelectorAll("#tgList .tgitem").forEach(l => {
+    l.hidden = !!q && !l.querySelector("input").value.toLowerCase().includes(q);
+  });
+});
+document.getElementById("tgAddBtn").addEventListener("click", addToggle);
+document.getElementById("tgAdd").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addToggle(); } });
+document.getElementById("tgCancel").addEventListener("click", () => document.getElementById("tgDlg").close());
+document.getElementById("tgForm").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const name = state.togglesFor;
+  if (!confirm(`Save the feature toggles and restart ${name}?`)) return;
+  try {
+    await api("POST", `/api/instances/${encodeURIComponent(name)}/toggles`,
+      { toggles: tgChecked(), access_policies: document.getElementById("tgAccess").checked });
+    document.getElementById("tgDlg").close();
+    await refreshJobs(); await refreshAll();
+  } catch (e) { toast(e.message); }
+});
+document.getElementById("memSelect").addEventListener("change", updateMemory);
+document.getElementById("memCancel").addEventListener("click", () => document.getElementById("memDlg").close());
+document.getElementById("memForm").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const name = state.memoryFor, heap = document.getElementById("memSelect").value;
+  try {
+    await api("POST", `/api/instances/${encodeURIComponent(name)}/memory`, { heap });
+    document.getElementById("memDlg").close();
+    await refreshJobs(); await refreshAll();
+  } catch (e) { toast(e.message); }
+});
 document.getElementById("logRefresh").addEventListener("click", () => showLogs(state.logsFor));
 document.getElementById("logClose").addEventListener("click", () => document.getElementById("logDlg").close());
 document.getElementById("restoreTarget").addEventListener("change", updateRestore);
@@ -507,6 +838,7 @@ function setProgress(sent, total, t0) {
   const rate = secs > 0 ? sent / secs : 0;
   const left = rate > 0 ? Math.max(0, Math.round((total - sent) / rate)) : null;
   $("pLeft").textContent = `${pct} % · ${fmtSize(sent)} of ${fmtSize(total)}`;
+  $("openUpload").textContent = `Uploading ${pct} %…`;
   $("pRight").textContent = rate ? `${fmtSize(rate)}/s` + (left != null ? ` · about ${left} s left` : "") : "";
 }
 
@@ -530,12 +862,15 @@ $("uploadForm").addEventListener("submit", ev => {
     if (e.loaded >= e.total) {
       $("bar").classList.add("indeterminate");
       $("pLeft").textContent = "Sent. The server is checking the file…";
+      $("openUpload").textContent = "Checking file…";
       $("pRight").textContent = "";
       $("uploadCancel").disabled = true;
     }
   };
   const finish = (text, cls, ok) => {
     up.xhr = null;
+    $("openUpload").textContent = "Upload backup…";
+    if (!$("upDlg").open) toast(text, cls === "ok");
     $("progress").classList.remove("show");
     $("uploadNote").disabled = false; drop.removeAttribute("aria-disabled");
     if (ok) clearFile(); else $("uploadBtn").disabled = !up.file;
@@ -558,6 +893,11 @@ $("uploadForm").addEventListener("submit", ev => {
   xhr.send(fd);
 });
 $("uploadCancel").addEventListener("click", () => { if (up.xhr) up.xhr.abort(); });
+$("openUpload").addEventListener("click", () => {
+  if (!up.xhr && !up.file) upMsg("");
+  $("upDlg").showModal();
+});
+$("upClose").addEventListener("click", () => $("upDlg").close());
 
 refreshAll(); refreshJobs();
 setInterval(refreshJobs, 2500);
