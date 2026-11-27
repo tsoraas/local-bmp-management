@@ -7,19 +7,22 @@ target first, then empties the target volume and unpacks the chosen backup into 
 """
 
 import datetime as dt
+import gzip
 import json
 import os
 import re
 import shutil
 import tarfile
 import threading
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 
 import docker
 from docker.errors import ImageNotFound
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -94,10 +97,20 @@ def _start_job(kind: str, instance: str, title: str, fn, *args) -> dict:
 
 # ---------------------------------------------------------------- docker helpers
 
-def discover() -> dict[str, dict]:
+def _env(c, key: str) -> str:
+    """One environment value of a container. Only named, non-secret keys are ever read."""
+    for item in c.attrs["Config"].get("Env") or []:
+        k, _, v = item.partition("=")
+        if k == key:
+            return v
+    return ""
+
+
+def discover(details: bool = False) -> dict[str, dict]:
     """Every container running a BMP image with its data folder on a named volume."""
     found: dict[str, dict] = {}
-    for c in client.containers.list(all=True):
+    containers = client.containers.list(all=True)
+    for c in containers:
         image = c.attrs["Config"].get("Image", "")
         if IMAGE_MATCH not in image:
             continue
@@ -106,9 +119,11 @@ def discover() -> dict[str, dict]:
         if not mount:
             continue
         labels = c.attrs["Config"].get("Labels") or {}
-        name = labels.get("com.docker.compose.project") or c.name
+        project = labels.get("com.docker.compose.project")
+        name = project or c.name
         bindings = (c.attrs["HostConfig"].get("PortBindings") or {}).get("8080/tcp") or []
-        found[name] = {
+        port = bindings[0].get("HostPort") if bindings else None
+        inst = {
             "name": name,
             "container": c.name,
             "container_id": c.id,
@@ -116,9 +131,35 @@ def discover() -> dict[str, dict]:
             "image": image,
             "version": image.rsplit(":", 1)[-1] if ":" in image.rsplit("/", 1)[-1] else "",
             "status": c.status,
-            "port": bindings[0].get("HostPort") if bindings else None,
+            "port": port,
         }
+        if details:
+            xmx = re.search(r"-Xmx(\d+[kKmMgG]?)", _env(c, "JAVA_TOOL_OPTIONS"))
+            others = [o for o in containers if o.id != c.id and project and
+                      (o.attrs["Config"].get("Labels") or {}).get("com.docker.compose.project") == project]
+            inst.update({
+                "web_url": f"http://localhost:{port}/CorpoWebserver/" if port else None,
+                "features": sorted(f.strip() for f in _env(c, "CORPO_FEATURE_TOGGLE").split(",") if f.strip()),
+                "access_policies": _env(c, "CORPO_ACCESS_POLICY_ENABLED").lower() == "true",
+                "memory": xmx.group(1).upper() if xmx else "",
+                "started_at": c.attrs["State"].get("StartedAt") if c.status == "running" else None,
+                "modules": sorted({(o.attrs["Config"].get("Labels") or {}).get("com.docker.compose.service", o.name)
+                                   + ("" if o.status == "running" else f" ({o.status})") for o in others}),
+            })
+        found[name] = inst
     return found
+
+
+def _health(inst: dict) -> str:
+    """ready / starting / stopped / unknown, asked from inside the BMP container."""
+    if inst["status"] != "running":
+        return "stopped"
+    try:
+        c = client.containers.get(inst["container_id"])
+        status, _ = _bmp_get(c, "/sys/health/ready", 3)
+    except Exception:  # noqa: BLE001 - shown as unknown
+        return "unknown"
+    return "ready" if status == 200 else "starting" if status in (0, 503) else "unknown"
 
 
 def _get_instance(name: str) -> dict:
@@ -179,17 +220,39 @@ def _check_id(value: str) -> str:
     return value
 
 
-def _paths(group: str, bid: str) -> tuple[Path, Path]:
+# Two kinds of backup file: this app's tar of the data volume, and BMP's own workspace backup.
+EXTS = {"volume": ".tar.gz", "corpobackup": ".corpobackup"}
+
+
+def _meta_path(group: str, bid: str) -> Path:
     _check_name(group, "group")
     _check_id(bid)
-    base = BACKUP_DIR / group
-    return base / f"{bid}.tar.gz", base / f"{bid}.json"
+    return BACKUP_DIR / group / f"{bid}.json"
+
+
+def _paths(group: str, bid: str, fmt: str = "volume") -> tuple[Path, Path]:
+    meta_path = _meta_path(group, bid)
+    return meta_path.with_name(f"{bid}{EXTS[fmt]}"), meta_path
+
+
+def _load(group: str, bid: str) -> tuple[dict, Path, Path]:
+    """Meta, data file and meta file of an existing backup, or 404."""
+    meta_path = _meta_path(group, bid)
+    if not meta_path.exists():
+        raise HTTPException(404, "No such backup.")
+    meta = _read_meta(meta_path)
+    fmt = meta.get("format", "volume")
+    data_path, _ = _paths(group, bid, fmt if fmt in EXTS else "volume")
+    if not data_path.exists():
+        raise HTTPException(404, "The backup file is missing.")
+    return meta, data_path, meta_path
 
 
 def _new_id(group: str) -> str:
     base = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
     bid, n = base, 1
-    while (BACKUP_DIR / group / f"{bid}.tar.gz").exists():
+    while (BACKUP_DIR / group / f"{bid}.json").exists() or any(
+            (BACKUP_DIR / group / f"{bid}{ext}").exists() for ext in EXTS.values()):
         bid, n = f"{base}-{n}", n + 1
     return bid
 
@@ -214,12 +277,13 @@ def list_backups() -> list[dict]:
         for meta_path in group_dir.glob("*.json"):
             if not ID_RE.match(meta_path.stem):
                 continue
-            if not (group_dir / f"{meta_path.stem}.tar.gz").exists():
-                continue
             try:
-                out.append(_read_meta(meta_path))
+                meta = _read_meta(meta_path)
             except (OSError, ValueError):
                 continue
+            meta.setdefault("format", "volume")
+            if (group_dir / f"{meta_path.stem}{EXTS.get(meta['format'], '.tar.gz')}").exists():
+                out.append(meta)
     return sorted(out, key=lambda m: m.get("created", ""), reverse=True)
 
 
@@ -247,6 +311,24 @@ def _validate_archive(path: Path) -> None:
         raise ValueError("archive has no default.space folder at its top; not a BMP data backup")
 
 
+def _detect_format(path: Path) -> str:
+    """'corpobackup' (gzip of a Java serialization stream) or 'volume' (checked tar.gz)."""
+    try:
+        with gzip.open(path, "rb") as fh:
+            head = fh.read(4)
+    except (OSError, EOFError) as exc:
+        raise ValueError("not a gzip file; expected a .tar.gz or a .corpobackup") from exc
+    if head == b"\xac\xed\x00\x05":
+        return "corpobackup"
+    _validate_archive(path)
+    return "volume"
+
+
+def _version_from_name(name: str) -> str:
+    m = re.search(r"_v(\d+(?:\.\d+)+)", name or "")
+    return m.group(1) if m else ""
+
+
 # ---------------------------------------------------------------- operations
 
 def do_backup(job: dict, inst: dict, note: str, kind: str = "manual", restart: bool = True) -> dict:
@@ -268,26 +350,114 @@ def do_backup(job: dict, inst: dict, note: str, kind: str = "manual", restart: b
             _start(job, container)
     meta = {"id": bid, "group": group, "instance": group, "volume": inst["volume"],
             "image": inst["image"], "version": inst["version"], "created": _now(),
-            "size": tar_path.stat().st_size, "note": note, "kind": kind}
+            "size": tar_path.stat().st_size, "note": note, "kind": kind, "format": "volume"}
     _write_meta(meta_path, meta)
     _log(job, f"Saved {group}/{bid}.tar.gz ({meta['size'] / 1048576:.1f} MB).")
     return meta
 
 
+def _safety_note(target: dict, group: str, bid: str) -> str:
+    source = "uploaded" if group == UPLOAD_GROUP else group
+    return f"{target['name']} data, saved before the {source} backup {bid} was restored into it"
+
+
+def _bmp_get(container, path: str, timeout: int) -> tuple[int, str]:
+    """GET http://localhost:8080<path> from inside the BMP container; (status, body)."""
+    code, out = container.exec_run(
+        ["curl", "-s", "--max-time", str(timeout), "-w", "\n%{http_code}", f"http://localhost:8080{path}"])
+    text = (out or b"").decode(errors="replace").rstrip()
+    body, _, status = text.rpartition("\n")
+    try:
+        return int(status), body.strip()
+    except ValueError:
+        return 0, text
+
+
+def _start_failure(container, since: int) -> str | None:
+    """BMP's own reason when it logged that it could not start the workspace, else None."""
+    lines = container.logs(since=since).decode(errors="replace").splitlines()
+    for i, ln in enumerate(lines):
+        if "Could not start '" in ln:
+            cause = next((x.strip() for x in lines[i + 1:i + 4] if "Exception" in x), "")
+            return cause[:400] or ln.strip()[:400]
+    return None
+
+
+def _wait_ready(job: dict, container, timeout: int = 600, since: int | None = None) -> None:
+    _log(job, f"Waiting for {container.name} to be ready ...")
+    since = since or int(time.time()) - 1
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        container.reload()
+        if container.status != "running":
+            raise RuntimeError(f"{container.name} is {container.status}")
+        if _bmp_get(container, "/sys/health/ready", 10)[0] == 200:
+            _log(job, f"{container.name} is ready.")
+            return
+        failure = _start_failure(container, since)
+        if failure:
+            raise RuntimeError(f"BMP could not start the workspace: {failure}")
+        time.sleep(3)
+    raise RuntimeError(f"{container.name} was not ready after {timeout} s")
+
+
+def do_restore_corpobackup(job: dict, group: str, bid: str, target: dict, meta: dict) -> None:
+    """Hand a .corpobackup to BMP's own restore (/sys/control?command=restore)."""
+    _log(job, f"Safety backup of {target['name']} before the restore.")
+    safety = do_backup(job, target, _safety_note(target, group, bid), kind="auto")
+    container = client.containers.get(target["container_id"])
+    container.reload()
+    if container.status != "running":
+        _start(job, container)
+    name = f"restore-{bid}.corpobackup"
+    in_container = f"{DATA_PATH}/backup/{name}"
+    try:
+        _log(job, f"Copying the file into {target['volume']} as backup/{name}.")
+        _run_helper(job,
+                    "set -e; owner=$(stat -c %u:%g /dst); mkdir -p /dst/backup; "
+                    f"cp /backups/{group}/{bid}.corpobackup /dst/backup/{name}; "
+                    f'chown "$owner" /dst/backup /dst/backup/{name}',
+                    {target["volume"]: {"bind": "/dst", "mode": "rw"},
+                     BACKUP_VOLUME: {"bind": "/backups", "mode": "ro"}})
+        _wait_ready(job, container)
+        _log(job, "BMP is restoring the workspace. A large backup takes several minutes.")
+        since = int(time.time()) - 1
+        status, body = _bmp_get(container, f"/sys/control?command=restore&file={in_container}", 3600)
+        lines = [ln for ln in container.logs(since=since).decode(errors="replace").splitlines()
+                 if re.search(r"(?i)restor|upgrad", ln)]
+        for ln in lines[-8:]:
+            _log(job, "BMP: " + ln[-300:])
+        if status != 200 or any(re.search(r"Could not restore|Error during restore", ln) for ln in lines):
+            raise RuntimeError(f"BMP restore answered HTTP {status} {body[:300]}")
+        # BMP closes the workspace after a restore and does not reopen it: restart the container.
+        # On start BMP upgrades an older workspace, which can take a while.
+        _log(job, "Restarting BMP so it opens the restored workspace (and upgrades it if it is older).")
+        since = int(time.time()) - 1
+        container.restart(timeout=STOP_TIMEOUT)
+        _wait_ready(job, container, timeout=1800, since=since)
+    except Exception:
+        _log(job, f"Restore failed. {target['name']} may not work now. Restore "
+                  f"{safety['group']}/{safety['id']} (auto) into it to get its data back.")
+        raise
+    finally:
+        try:
+            container.exec_run(["rm", "-f", in_container])
+        except Exception:  # noqa: BLE001 - cleanup only
+            pass
+    _log(job, f"{target['name']} now runs the workspace from {meta.get('instance') or bid}.")
+
+
 def do_restore(job: dict, group: str, bid: str, target: dict) -> None:
-    tar_path, meta_path = _paths(group, bid)
-    if not tar_path.exists():
-        raise RuntimeError("backup file is gone")
-    meta = _read_meta(meta_path)
+    meta, _, _ = _load(group, bid)
+    if meta.get("format") == "corpobackup":
+        do_restore_corpobackup(job, group, bid, target, meta)
+        return
     container = _stop(job, target)
     safety = None
     try:
         _log(job, f"Safety backup of {target['name']} before the restore.")
         # BMP is already stopped and stays stopped until the restore is done.
-        source = "uploaded" if group == UPLOAD_GROUP else group
-        safety = do_backup(job, target,
-                           f"{target['name']} data, saved before the {source} backup {bid} "
-                           f"was restored into it",
+        safety = do_backup(job, target, _safety_note(target, group, bid),
                            kind="auto", restart=False)
         _log(job, f"Replacing the data in volume {target['volume']} with {group}/{bid}.")
         _run_helper(job,
@@ -326,12 +496,46 @@ class NoteRequest(BaseModel):
 
 @app.get("/api/instances")
 def api_instances():
-    insts = sorted(discover().values(), key=lambda i: i["name"])
+    insts = sorted(discover(details=True).values(), key=lambda i: i["name"])
     backups = list_backups()
-    for inst in insts:
+    with ThreadPoolExecutor(max_workers=max(1, len(insts))) as pool:
+        health = list(pool.map(_health, insts))
+    for inst, h in zip(insts, health):
+        inst["health"] = h
         inst["last_backup"] = next((b["created"] for b in backups if b["group"] == inst["name"]), None)
         inst["busy"] = _instance_lock(inst["name"]).locked()
     return insts
+
+
+def _do_power(job: dict, inst: dict, action: str) -> None:
+    container = client.containers.get(inst["container_id"])
+    if action == "stop":
+        _stop(job, inst)
+        _log(job, f"{container.name} stopped.")
+        return
+    since = int(time.time()) - 1
+    if action == "restart":
+        _log(job, f"Restarting {container.name} ...")
+        container.restart(timeout=STOP_TIMEOUT)
+    else:
+        _start(job, container)
+    _wait_ready(job, container, timeout=1800, since=since)
+
+
+@app.post("/api/instances/{name}/power/{action}")
+def api_power(name: str, action: str):
+    if action not in ("start", "stop", "restart"):
+        raise HTTPException(400, "Unknown action.")
+    inst = _get_instance(_check_name(name, "instance"))
+    return _start_job(action, name, f"{action.capitalize()} {name}", _do_power, inst, action)
+
+
+@app.get("/api/instances/{name}/logs", response_class=PlainTextResponse)
+def api_logs(name: str, lines: int = 300):
+    inst = _get_instance(_check_name(name, "instance"))
+    c = client.containers.get(inst["container_id"])
+    text = c.logs(tail=max(10, min(lines, 2000))).decode(errors="replace")
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)  # drop terminal colour codes
 
 
 @app.get("/api/backups")
@@ -353,9 +557,7 @@ def api_backup(name: str, req: BackupRequest):
 
 @app.post("/api/backups/{group}/{bid}/restore")
 def api_restore(group: str, bid: str, req: RestoreRequest):
-    tar_path, _ = _paths(group, bid)
-    if not tar_path.exists():
-        raise HTTPException(404, "No such backup.")
+    _load(group, bid)
     if req.confirm != req.target:
         raise HTTPException(400, "Type the target instance name to confirm.")
     target = _get_instance(_check_name(req.target, "target"))
@@ -365,10 +567,7 @@ def api_restore(group: str, bid: str, req: RestoreRequest):
 
 @app.patch("/api/backups/{group}/{bid}")
 def api_note(group: str, bid: str, req: NoteRequest):
-    _, meta_path = _paths(group, bid)
-    if not meta_path.exists():
-        raise HTTPException(404, "No such backup.")
-    meta = _read_meta(meta_path)
+    meta, _, meta_path = _load(group, bid)
     meta["note"] = req.note.strip()[:500]
     _write_meta(meta_path, meta)
     return meta
@@ -376,22 +575,19 @@ def api_note(group: str, bid: str, req: NoteRequest):
 
 @app.delete("/api/backups/{group}/{bid}")
 def api_delete(group: str, bid: str):
-    tar_path, meta_path = _paths(group, bid)
-    if not meta_path.exists():
-        raise HTTPException(404, "No such backup.")
+    _, data_path, meta_path = _load(group, bid)
     if _instance_lock(group).locked():
         raise HTTPException(409, f"A job is running on {group}.")
-    tar_path.unlink(missing_ok=True)
+    data_path.unlink(missing_ok=True)
     meta_path.unlink(missing_ok=True)
     return {"deleted": f"{group}/{bid}"}
 
 
 @app.get("/api/backups/{group}/{bid}/download")
 def api_download(group: str, bid: str):
-    tar_path, _ = _paths(group, bid)
-    if not tar_path.exists():
-        raise HTTPException(404, "No such backup.")
-    return FileResponse(tar_path, media_type="application/gzip", filename=f"{group}_{bid}.tar.gz")
+    meta, data_path, _ = _load(group, bid)
+    ext = EXTS.get(meta.get("format", "volume"), ".tar.gz")
+    return FileResponse(data_path, media_type="application/gzip", filename=f"{group}_{bid}{ext}")
 
 
 @app.post("/api/upload")
@@ -399,20 +595,21 @@ def api_upload(file: UploadFile = File(...), note: str = Form("")):
     group = UPLOAD_GROUP
     (BACKUP_DIR / group).mkdir(parents=True, exist_ok=True)
     bid = _new_id(group)
-    tar_path, meta_path = _paths(group, bid)
-    part = tar_path.with_name(tar_path.name + ".part")
+    part = BACKUP_DIR / group / f"{bid}.upload.part"
     with part.open("wb") as fh:
         shutil.copyfileobj(file.file, fh, 1024 * 1024)
     try:
-        _validate_archive(part)
+        fmt = _detect_format(part)
     except ValueError as exc:
         part.unlink(missing_ok=True)
         raise HTTPException(400, f"Upload rejected: {exc}") from exc
-    part.replace(tar_path)
+    data_path, meta_path = _paths(group, bid, fmt)
+    part.replace(data_path)
     origin = re.sub(r"[^A-Za-z0-9_.-]", "_", file.filename or "upload")[:100]
-    meta = {"id": bid, "group": group, "instance": origin, "volume": "", "image": "", "version": "",
-            "created": _now(), "size": tar_path.stat().st_size,
-            "note": note.strip()[:500] or f"Uploaded {origin}", "kind": "upload"}
+    meta = {"id": bid, "group": group, "instance": origin, "volume": "", "image": "",
+            "version": _version_from_name(origin) if fmt == "corpobackup" else "",
+            "created": _now(), "size": data_path.stat().st_size,
+            "note": note.strip()[:500] or f"Uploaded {origin}", "kind": "upload", "format": fmt}
     _write_meta(meta_path, meta)
     return meta
 
