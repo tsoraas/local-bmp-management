@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BMP Backups</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #fff; --text: #1d2330; --muted: #667085; --line: #e3e6eb;
+    --accent: #1f5fbf; --accent-text: #fff; --ok: #1a7f4b; --warn: #a15c00; --bad: #b42318;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171c; --card: #1d2128; --text: #e6e8ec; --muted: #9aa3b2; --line: #2e333c;
+      --accent: #5b9cf5; --accent-text: #0d1117; --ok: #4ac487; --warn: #e0a243; --bad: #f0786c;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { padding: 18px 24px 6px; }
+  h1 { margin: 0; font-size: 20px; }
+  a, a:visited { color: var(--accent); }
+  a:hover { text-decoration: none; }
+  header p { margin: 4px 0 0; color: var(--muted); }
+  main { padding: 12px 24px 40px; max-width: 1200px; }
+  h2 { font-size: 15px; margin: 24px 0 10px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+  .card h3 { margin: 0 0 4px; font-size: 15px; display: flex; justify-content: space-between; gap: 8px; }
+  .meta { color: var(--muted); font-size: 12.5px; word-break: break-all; }
+  .pill { font-size: 12px; font-weight: 600; }
+  .running { color: var(--ok); } .exited, .failed { color: var(--bad); } .busy { color: var(--warn); }
+  .row { display: flex; gap: 8px; margin-top: 10px; }
+  input[type=text], select { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--line);
+         border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
+  button { padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--card);
+           color: var(--text); font: inherit; cursor: pointer; white-space: nowrap; }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  button.danger { color: var(--bad); }
+  button:disabled { opacity: .5; cursor: default; }
+  .tablewrap { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  tr:last-child td { border-bottom: 0; }
+  td.actions { white-space: nowrap; }
+  td.actions button { padding: 3px 8px; font-size: 12.5px; }
+  .note { max-width: 320px; }
+  .empty { padding: 14px; color: var(--muted); }
+  .upload { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .job { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+         margin-bottom: 8px; }
+  .job pre { margin: 6px 0 0; font: 12px/1.4 Consolas, monospace; white-space: pre-wrap; color: var(--muted); }
+  dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text);
+           width: min(480px, calc(100vw - 32px)); }
+  dialog::backdrop { background: rgba(0,0,0,.4); }
+  dialog label { display: block; margin: 12px 0 4px; font-weight: 600; }
+  dialog .row { justify-content: flex-end; }
+  .warn { color: var(--warn); margin-top: 8px; }
+  #toast { position: fixed; bottom: 16px; right: 16px; max-width: 420px; background: var(--card);
+           border: 1px solid var(--bad); color: var(--bad); border-radius: 8px; padding: 10px 14px; display: none; }
+  @media (max-width: 600px) { header, main { padding-left: 16px; padding-right: 16px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>BMP Backups</h1>
+  <p>Back up and restore the local BMP instances in Docker. A backup stops BMP for a short while and starts it again.</p>
+</header>
+<main>
+  <h2>Instances</h2>
+  <div id="instances" class="cards"><div class="empty">Loading…</div></div>
+
+  <h2>Backups</h2>
+  <div class="tablewrap">
+    <table>
+      <thead><tr><th>Created</th><th>From</th><th>Size</th><th>BMP version</th><th>Note</th><th></th></tr></thead>
+      <tbody id="backups"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+    </table>
+  </div>
+
+  <h2>Upload a backup</h2>
+  <form id="uploadForm" class="upload">
+    <input type="file" id="uploadFile" accept=".gz,.tgz,application/gzip" required>
+    <input type="text" id="uploadNote" placeholder="Note (optional)" style="max-width:320px">
+    <button class="primary" type="submit">Upload</button>
+  </form>
+
+  <h2>Recent jobs</h2>
+  <div id="jobs"><div class="empty">No jobs yet.</div></div>
+</main>
+
+<dialog id="restoreDlg">
+  <form method="dialog" id="restoreForm">
+    <h3 style="margin:0">Restore backup</h3>
+    <div class="meta" id="restoreWhat"></div>
+    <label for="restoreTarget">Restore into</label>
+    <select id="restoreTarget"></select>
+    <div class="warn" id="restoreWarn"></div>
+    <p class="meta">This replaces all data in the target instance. A safety backup of the target is taken first.</p>
+    <label for="restoreConfirm">Type the target name to confirm</label>
+    <input type="text" id="restoreConfirm" autocomplete="off" style="width:100%">
+    <div class="row">
+      <button type="button" id="restoreCancel">Cancel</button>
+      <button type="submit" class="primary" id="restoreGo" disabled>Restore</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast"></div>
+
+<script>
+const state = { instances: [], backups: [], jobs: [], restoring: null, runningJobs: 0 };
+
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+}
+function fmtDate(iso) {
+  if (!iso) return "never";
+  const d = new Date(iso);
+  return d.toLocaleString(undefined, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+function fmtLogLine(e) {
+  if (typeof e === "string") return e;
+  const t = new Date(e.t).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return `${t}  ${e.msg}`;
+}
+function fmtSize(n) {
+  if (n == null) return "";
+  return n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
+}
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.style.display = "block";
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => { t.style.display = "none"; }, 6000);
+}
+async function api(method, url, body) {
+  const opts = { method, headers: {} };
+  if (body instanceof FormData) opts.body = body;
+  else if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers["Content-Type"] = "application/json"; }
+  const r = await fetch(url, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || ("HTTP " + r.status));
+  return data;
+}
+
+function renderInstances() {
+  const el = document.getElementById("instances");
+  if (!state.instances.length) { el.innerHTML = '<div class="empty">No BMP containers found.</div>'; return; }
+  el.innerHTML = state.instances.map(i => {
+    const status = i.busy ? '<span class="pill busy">working…</span>' : `<span class="pill ${esc(i.status)}">${esc(i.status)}</span>`;
+    const link = i.port ? `<a href="http://localhost:${esc(i.port)}/" target="_blank" rel="noopener">localhost:${esc(i.port)}</a>` : "no port";
+    return `<div class="card">
+      <h3><span>${esc(i.name)}</span>${status}</h3>
+      <div class="meta">${link} · ${esc(i.version)}</div>
+      <div class="meta">Volume ${esc(i.volume)} · last backup ${esc(fmtDate(i.last_backup))}</div>
+      <div class="row">
+        <input type="text" placeholder="Note, e.g. before GRC 3.7 deploy" data-note="${esc(i.name)}">
+        <button class="primary" data-backup="${esc(i.name)}" ${i.busy ? "disabled" : ""}>Back up now</button>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+function renderBackups() {
+  const el = document.getElementById("backups");
+  if (!state.backups.length) { el.innerHTML = '<tr><td colspan="6" class="empty">No backups yet.</td></tr>'; return; }
+  el.innerHTML = state.backups.map(b => {
+    const key = `${esc(b.group)}/${esc(b.id)}`;
+    const from = b.kind === "upload" ? `uploaded<div class="meta">${esc(b.instance)}</div>` : esc(b.group);
+    const kind = b.kind === "auto" ? ' <span class="meta">(auto)</span>' : "";
+    return `<tr>
+      <td>${esc(fmtDate(b.created))}${kind}</td>
+      <td>${from}</td>
+      <td>${esc(fmtSize(b.size))}</td>
+      <td class="meta">${esc(b.version || "unknown")}</td>
+      <td class="note">${esc(b.note)}</td>
+      <td class="actions">
+        <button data-restore="${key}">Restore…</button>
+        <button data-download="${key}">Download</button>
+        <button data-editnote="${key}">Note</button>
+        <button class="danger" data-delete="${key}">Delete</button>
+      </td>
+    </tr>`;
+  }).join("");
+}
+
+function renderJobs() {
+  const el = document.getElementById("jobs");
+  if (!state.jobs.length) { el.innerHTML = '<div class="empty">No jobs yet.</div>'; return; }
+  el.innerHTML = state.jobs.slice(0, 8).map(j => {
+    const cls = j.status === "done" ? "running" : j.status === "failed" ? "failed" : "busy";
+    return `<div class="job">
+      <strong>${esc(j.title)}</strong> <span class="pill ${cls}">${esc(j.status)}</span>
+      <span class="meta"> · ${esc(fmtDate(j.started))}</span>
+      <pre>${esc(j.log.map(fmtLogLine).join("\n"))}</pre>
+    </div>`;
+  }).join("");
+}
+
+async function refreshAll() {
+  try {
+    const [inst, backups] = await Promise.all([api("GET", "/api/instances"), api("GET", "/api/backups")]);
+    // keep typed notes across re-renders
+    const notes = {};
+    document.querySelectorAll("[data-note]").forEach(i => { notes[i.dataset.note] = i.value; });
+    state.instances = inst; state.backups = backups;
+    renderInstances(); renderBackups();
+    document.querySelectorAll("[data-note]").forEach(i => { if (notes[i.dataset.note]) i.value = notes[i.dataset.note]; });
+  } catch (e) { toast(e.message); }
+}
+
+async function refreshJobs() {
+  try {
+    state.jobs = await api("GET", "/api/jobs");
+    renderJobs();
+    const running = state.jobs.filter(j => j.status === "running").length;
+    if (running !== state.runningJobs) { state.runningJobs = running; await refreshAll(); }
+  } catch (e) { /* keep polling */ }
+}
+
+function findBackup(key) {
+  const [group, id] = key.split("/");
+  return state.backups.find(b => b.group === group && b.id === id);
+}
+
+function openRestore(b) {
+  state.restoring = b;
+  document.getElementById("restoreWhat").textContent =
+    `${b.group} · ${fmtDate(b.created)}${b.note ? " · " + b.note : ""}`;
+  const sel = document.getElementById("restoreTarget");
+  sel.innerHTML = state.instances.map(i => `<option value="${esc(i.name)}">${esc(i.name)}</option>`).join("");
+  if (state.instances.some(i => i.name === b.group)) sel.value = b.group;
+  document.getElementById("restoreConfirm").value = "";
+  updateRestore();
+  document.getElementById("restoreDlg").showModal();
+}
+
+function updateRestore() {
+  const b = state.restoring;
+  const target = document.getElementById("restoreTarget").value;
+  const inst = state.instances.find(i => i.name === target);
+  const warn = document.getElementById("restoreWarn");
+  warn.textContent = "";
+  if (inst && b.version && inst.version && b.version !== inst.version)
+    warn.textContent = `Version differs: backup is from ${b.version}, ${target} runs ${inst.version}.`;
+  else if (!b.version)
+    warn.textContent = "The BMP version of this backup is unknown.";
+  if (inst && inst.busy) warn.textContent = `${target} has a job running.`;
+  document.getElementById("restoreGo").disabled =
+    !inst || inst.busy || document.getElementById("restoreConfirm").value !== target;
+}
+
+document.addEventListener("click", async ev => {
+  const t = ev.target.closest("button");
+  if (!t) return;
+  try {
+    if (t.dataset.backup) {
+      const name = t.dataset.backup;
+      const input = document.querySelector(`[data-note="${CSS.escape(name)}"]`);
+      if (!confirm(`Back up ${name}? BMP will stop for a short while.`)) return;
+      t.disabled = true;
+      await api("POST", `/api/instances/${encodeURIComponent(name)}/backup`, { note: input ? input.value : "" });
+      if (input) input.value = "";
+      await refreshJobs(); await refreshAll();
+    } else if (t.dataset.restore) {
+      openRestore(findBackup(t.dataset.restore));
+    } else if (t.dataset.download) {
+      const [g, id] = t.dataset.download.split("/");
+      location.href = `/api/backups/${encodeURIComponent(g)}/${encodeURIComponent(id)}/download`;
+    } else if (t.dataset.editnote) {
+      const b = findBackup(t.dataset.editnote);
+      const note = prompt("Note for this backup", b.note || "");
+      if (note === null) return;
+      await api("PATCH", `/api/backups/${encodeURIComponent(b.group)}/${encodeURIComponent(b.id)}`, { note });
+      await refreshAll();
+    } else if (t.dataset.delete) {
+      const b = findBackup(t.dataset.delete);
+      if (!confirm(`Delete the backup of ${b.group} from ${fmtDate(b.created)}? This cannot be undone.`)) return;
+      await api("DELETE", `/api/backups/${encodeURIComponent(b.group)}/${encodeURIComponent(b.id)}`);
+      await refreshAll();
+    }
+  } catch (e) { toast(e.message); t.disabled = false; }
+});
+
+document.getElementById("restoreTarget").addEventListener("change", updateRestore);
+document.getElementById("restoreConfirm").addEventListener("input", updateRestore);
+document.getElementById("restoreCancel").addEventListener("click", () => document.getElementById("restoreDlg").close());
+document.getElementById("restoreForm").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const b = state.restoring;
+  const target = document.getElementById("restoreTarget").value;
+  try {
+    await api("POST", `/api/backups/${encodeURIComponent(b.group)}/${encodeURIComponent(b.id)}/restore`,
+      { target, confirm: document.getElementById("restoreConfirm").value });
+    document.getElementById("restoreDlg").close();
+    await refreshJobs(); await refreshAll();
+  } catch (e) { toast(e.message); }
+});
+
+document.getElementById("uploadForm").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const f = document.getElementById("uploadFile").files[0];
+  if (!f) return;
+  const fd = new FormData();
+  fd.append("file", f);
+  fd.append("note", document.getElementById("uploadNote").value);
+  const btn = ev.submitter; if (btn) btn.disabled = true;
+  try {
+    await api("POST", "/api/upload", fd);
+    ev.target.reset();
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+  if (btn) btn.disabled = false;
+});
+
+refreshAll(); refreshJobs();
+setInterval(refreshJobs, 2500);
+setInterval(refreshAll, 15000);
+</script>
+</body>
+</html>
