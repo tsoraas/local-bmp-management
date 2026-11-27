@@ -95,6 +95,19 @@
   .menu button { display: block; width: 100%; text-align: left; border: 0; background: transparent;
                  padding: 7px 10px; font-size: 13px; font-weight: 500; border-radius: 5px; }
   .menu button:hover:not(:disabled), .menu button:focus-visible { background: var(--accent-soft); outline: none; }
+  .menu button.danger { color: var(--bad); }
+  .headtools { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  label.switch { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; margin: 0; }
+  label.switch input { accent-color: var(--accent); width: 15px; height: 15px; }
+  #instCount { font-weight: 400; margin-left: 6px; }
+  .badge.base { color: var(--ok); border-color: var(--ok); }
+  .verlist { max-height: 260px; overflow-y: auto; margin-top: 6px; }
+  .verrow { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 2px;
+            border-bottom: 1px solid var(--line); }
+  .verrow:last-child { border-bottom: 0; }
+  .verrow .tgname { word-break: break-all; }
+  button.primary.danger-fill { background: var(--bad); border-color: var(--bad); color: #FFFFFF; }
+  button.primary.danger-fill:hover:not(:disabled) { filter: brightness(.92); background: var(--bad); }
   .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
   dialog.toggles { width: min(620px, calc(100vw - 32px)); }
   .tglist { margin-top: 10px; max-height: 46vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px;
@@ -204,8 +217,21 @@
  </section>
 
  <section class="col-left" aria-label="Instances, upload and jobs">
-  <h2>Instances</h2>
+  <div class="sechead">
+    <h2>Instances <span class="meta" id="instCount"></span></h2>
+    <span class="headtools">
+      <label class="switch"><input type="checkbox" id="runningOnly"> Running only</label>
+      <button class="primary" type="button" id="openNew">New instance…</button>
+    </span>
+  </div>
   <div id="instances" class="cards"><div class="empty">Loading…</div></div>
+
+  <h2>BMP versions on this PC</h2>
+  <div class="card" id="verCard">
+    <div class="verlist" id="verLocal"><div class="meta">Loading…</div></div>
+    <p class="meta" style="margin:8px 0 0">Get another version with <code>bmp_local.py up --version &lt;tag&gt;</code>;
+      then move an instance to it with <b>Change version…</b> in its ⋮ menu.</p>
+  </div>
 
   <h2>Recent jobs</h2>
   <div id="jobs"><div class="empty">No jobs yet.</div></div>
@@ -278,12 +304,104 @@
   </form>
 </dialog>
 
+<dialog id="vDlg">
+  <form method="dialog" id="vForm">
+    <h3 style="margin:0" id="vTitle">Change version</h3>
+    <label for="vSelect">BMP version (on this PC)</label>
+    <select id="vSelect"></select>
+    <div class="warn" id="vNone"></div>
+    <div class="warn" id="vWarn"></div>
+    <p class="meta">A safety backup is taken first. Then the app sets <code>BMP_VERSION</code> in the instance's
+      bmp-local <code>.env</code> and recreates the container. BMP upgrades the workspace when it starts on a newer
+      version; that can take several minutes for a large workspace. If it fails, the instance goes back to its old
+      version.</p>
+    <label for="vConfirm">Type <b id="vName"></b> to confirm</label>
+    <input type="text" id="vConfirm" style="width:100%" autocomplete="off">
+    <div class="row">
+      <button type="button" id="vCancel">Cancel</button>
+      <button type="submit" class="primary" id="vGo" disabled>Change version</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dupDlg">
+  <form method="dialog" id="dupForm">
+    <h3 style="margin:0" id="dupTitle">Duplicate</h3>
+    <label for="dupName">Name of the new instance</label>
+    <input type="text" id="dupName" style="width:100%" autocomplete="off" maxlength="41">
+    <div class="warn" id="dupNameHelp"></div>
+    <label for="dupPort">Port</label>
+    <input type="text" id="dupPort" inputmode="numeric" style="width:100%" autocomplete="off">
+    <p class="meta" id="dupInfo"></p>
+    <div class="warn" id="dupWarn"></div>
+    <p class="meta">The source stops for a few seconds while its data is copied, then starts again. The copy is a normal
+      bmp-local instance with its own settings folder and new passwords.</p>
+    <div class="row">
+      <button type="button" id="dupCancel">Cancel</button>
+      <button type="submit" class="primary" id="dupGo">Duplicate</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="rmDlg">
+  <form method="dialog" id="rmForm">
+    <h3 style="margin:0" id="rmTitle">Remove</h3>
+    <p>This deletes the BMP container, its data volume and its bmp-local settings folder.
+      A backup is taken first; it stays in the Backups list and can be restored into another instance.</p>
+    <label for="rmConfirm">Type <b id="rmName"></b> to confirm</label>
+    <input type="text" id="rmConfirm" style="width:100%" autocomplete="off">
+    <div class="row">
+      <button type="button" id="rmCancel">Cancel</button>
+      <button type="submit" class="primary danger-fill" id="rmGo" disabled>Remove</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="nbDlg">
+  <form method="dialog" id="nbForm">
+    <h3 style="margin:0">New instance from a base installation</h3>
+    <label for="nbBase">Base installation</label>
+    <select id="nbBase"></select>
+    <div class="warn" id="nbWarn"></div>
+    <label for="nbName">Name</label>
+    <input type="text" id="nbName" style="width:100%" autocomplete="off" maxlength="41">
+    <div class="warn" id="nbHelp"></div>
+    <label for="nbPort">Port</label>
+    <input type="text" id="nbPort" inputmode="numeric" style="width:100%" autocomplete="off">
+    <p class="meta">A normal bmp-local instance with the base's data, BMP version, memory and feature toggles, and new
+      passwords. Nothing is downloaded: the BMP image must already be on this PC.</p>
+    <div class="row">
+      <button type="button" id="nbCancel">Cancel</button>
+      <button type="submit" class="primary" id="nbGo">Create</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="pwDlg">
+  <form method="dialog" id="pwForm" autocomplete="off">
+    <h3 style="margin:0" id="pwTitle">Reset admin password</h3>
+    <p class="meta">Sets a new password for BMP's <b>admin</b> user without the old one, and unlocks the user if it was
+      locked. It uses BMP's own control endpoint on this PC (the one Corporater's hosting uses).</p>
+    <label for="pwNew">New password</label>
+    <input type="password" id="pwNew" style="width:100%" autocomplete="new-password">
+    <label for="pwNew2">New password again</label>
+    <input type="password" id="pwNew2" style="width:100%" autocomplete="new-password">
+    <div class="warn" id="pwHelp"></div>
+    <p class="meta">BMP's password policy applies (length, digits, special characters). The password is not logged or
+      kept by this app. Afterwards the app checks it by signing in to BMP's API once.</p>
+    <div class="row">
+      <button type="button" id="pwCancel">Cancel</button>
+      <button type="submit" class="primary" id="pwGo" disabled>Reset password</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="bkDlg">
   <form method="dialog" id="bkForm">
     <h3 style="margin:0" id="bkTitle">Back up</h3>
     <label for="bkNote">Note</label>
     <input type="text" id="bkNote" placeholder="e.g. before GRC 3.7 deploy" style="width:100%" maxlength="500">
-    <p class="meta">BMP stops for a short while, its data volume is copied, then BMP starts again.</p>
+    <p class="meta" id="bkHelp">BMP stops for a short while, its data volume is copied, then BMP starts again.</p>
     <div class="row">
       <button type="button" id="bkCancel">Cancel</button>
       <button type="submit" class="primary" id="bkGo">Back up now</button>
@@ -383,7 +501,13 @@ const HEALTH = { ready: ["running", "ready"], starting: ["busy", "starting…"],
 function renderInstances() {
   const el = document.getElementById("instances");
   if (!state.instances.length) { el.innerHTML = '<div class="empty">No BMP containers found.</div>'; return; }
-  el.innerHTML = state.instances.map(i => {
+  const runningOnly = document.getElementById("runningOnly").checked;
+  // a card with a job running stays visible even when it is stopped for that job
+  const shown = state.instances.filter(i => !runningOnly || i.status === "running" || i.busy);
+  const hidden = state.instances.length - shown.length;
+  document.getElementById("instCount").textContent = hidden ? `${shown.length} of ${state.instances.length} · ${hidden} stopped hidden` : "";
+  if (!shown.length) { el.innerHTML = '<div class="empty">No running instances. Turn off "Running only" to see the stopped ones.</div>'; return; }
+  el.innerHTML = shown.map(i => {
     const [cls, label] = i.busy ? ["busy", "working…"] : (HEALTH[i.health] || HEALTH.unknown);
     const n = esc(i.name);
     const running = i.status === "running";
@@ -418,6 +542,12 @@ function renderInstances() {
                 : `<button role="menuitem" data-power="start" data-inst="${n}" ${i.busy ? "disabled" : ""}>Start</button>`}
               <hr>
               <button role="menuitem" data-logs="${n}">Show log</button>
+              ${i.memory_editable ? `<hr>
+              <button role="menuitem" data-version="${n}" ${i.busy ? "disabled" : ""}>Change version…</button>
+              <button role="menuitem" data-password="${n}" ${i.busy || !running ? "disabled" : ""}>Reset admin password…</button>
+              <button role="menuitem" data-savebase="${n}" ${i.busy ? "disabled" : ""}>Save as base installation…</button>
+              <button role="menuitem" data-duplicate="${n}" ${i.busy ? "disabled" : ""}>Duplicate…</button>
+              <button role="menuitem" class="danger" data-remove="${n}" ${i.busy ? "disabled" : ""}>Remove…</button>` : ""}
             </div>
           </span>
         </span>
@@ -559,7 +689,8 @@ function renderBackups() {
     const badge = b.format === "corpobackup"
       ? '<div><span class="badge corpo">Corpobackup</span></div>' : '<div><span class="badge">Volume</span></div>';
     const from = (b.kind === "upload" ? `uploaded<div class="meta">${esc(b.instance)}</div>` : esc(b.group)) + badge;
-    const kind = b.kind === "auto" ? ' <span class="meta">(auto)</span>' : "";
+    const kind = b.kind === "auto" ? ' <span class="meta">(auto)</span>'
+      : b.kind === "base" ? ' <span class="badge base">base installation</span>' : "";
     return `<tr>
       <td>${esc(fmtDate(b.created))}${kind}</td>
       <td>${from}</td>
@@ -677,12 +808,149 @@ document.addEventListener("keydown", e => {
   else if (e.key === "Tab") closeMenu();
 });
 
-function openBackup(name) {
+// ---------------------------------------------------------------- BMP versions on this PC
+function shortDate(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return isNaN(d) ? String(iso).slice(0, 10) : d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+}
+
+async function loadLocalImages() {
+  try { state.images = await api("GET", "/api/images"); } catch (e) { state.images = []; }
+  $("verLocal").innerHTML = state.images.length ? state.images.map(i => `
+    <div class="verrow">
+      <div><span class="tgname">${esc(i.tag)}</span>
+        <div class="meta">${esc(fmtSize(i.size))} · ${esc(shortDate(i.created))}${i.used_by.length ? " · used by " + i.used_by.map(esc).join(", ") : " · not used"}</div></div>
+      ${i.used_by.length ? "" : `<button class="mini danger" data-imgdel="${esc(i.tag)}">Delete</button>`}
+    </div>`).join("") : '<div class="meta">No BMP images on this PC.</div>';
+}
+
+async function openVersion(name) {
+  const inst = state.instances.find(i => i.name === name);
+  await loadLocalImages();
+  state.versionFor = name;
+  $("vTitle").textContent = `Change version of ${name}`;
+  const imgs = state.images || [];
+  $("vSelect").innerHTML = imgs.map(i =>
+    `<option value="${esc(i.tag)}" ${i.tag === inst.version ? "disabled" : ""}>${esc(i.tag)}${i.tag === inst.version ? " (now)" : ""} · ${esc(shortDate(i.created))}</option>`).join("");
+  const first = imgs.find(i => i.tag !== inst.version);
+  if (first) $("vSelect").value = first.tag;
+  $("vNone").textContent = first ? "" : "No other BMP version is on this PC. Pull one with bmp_local.py up --version <tag> first.";
+  $("vConfirm").value = "";
+  $("vName").textContent = name;
+  updateVersion();
+  $("vDlg").showModal();
+}
+function updateVersion() {
+  const inst = state.instances.find(i => i.name === state.versionFor);
+  const pick = (state.images || []).find(i => i.tag === $("vSelect").value);
+  const cur = (state.images || []).find(i => i.tag === inst.version);
+  $("vWarn").textContent = pick && cur && pick.created < cur.created
+    ? `${pick.tag} is older than ${inst.version}. A workspace that a newer BMP has already upgraded may not start on an older one.` : "";
+  $("vGo").disabled = !pick || pick.tag === inst.version || $("vConfirm").value !== state.versionFor || inst.busy;
+}
+
+// ---------------------------------------------------------------- duplicate / remove
+async function openDuplicate(name) {
+  const inst = state.instances.find(i => i.name === name);
+  let d;
+  try { d = await api("GET", `/api/instances/${encodeURIComponent(name)}/duplicate-defaults`); }
+  catch (e) { toast(e.message); return; }
+  if (d.reason) { toast(`Cannot duplicate ${name}: ${d.reason}.`); return; }
+  state.dupFor = name;
+  $("dupTitle").textContent = `Duplicate ${name}`;
+  $("dupName").value = d.new_name;
+  $("dupPort").value = d.port;
+  if (!state.host) { try { state.host = await api("GET", "/api/host"); } catch (e) { state.host = {}; } }
+  const totalMb = state.host.mem_total ? state.host.mem_total / 1048576 : 0;
+  const running = state.instances.filter(i => i.status === "running").reduce((s, i) => s + xmxToMb(i.memory), 0);
+  const after = running + xmxToMb(inst.memory);
+  $("dupInfo").textContent = `Same BMP version (${inst.version}), ${fmtXmx(inst.memory)} memory and the same feature toggles as ${name}, with a copy of its data. `
+    + (totalMb ? `Running instances would then use up to ${(after / 1024).toFixed(1)} of ${(totalMb / 1024).toFixed(1)} GB.` : "");
+  $("dupWarn").textContent = totalMb && after > totalMb * 0.8
+    ? "That is more than 80 % of Docker's memory. Stop another instance first, or give the copy less memory afterwards." : "";
+  updateDuplicate();
+  $("dupDlg").showModal();
+  $("dupName").focus();
+}
+function updateDuplicate() {
+  const n = $("dupName").value.trim(), p = +$("dupPort").value;
+  const nameOk = /^[a-z0-9][a-z0-9_-]{0,40}$/.test(n);
+  const clash = state.instances.some(i => i.name === n);
+  $("dupNameHelp").textContent = !nameOk ? "Lower-case letters, digits, - and _ only." : clash ? `${n} already exists.` : "";
+  $("dupGo").disabled = !nameOk || clash || !(p > 1024 && p < 65536);
+}
+function openRemove(name) {
+  state.removeFor = name;
+  $("rmTitle").textContent = `Remove ${name}`;
+  $("rmName").textContent = name;
+  $("rmConfirm").value = "";
+  $("rmGo").disabled = true;
+  $("rmDlg").showModal();
+  $("rmConfirm").focus();
+}
+
+function openBackup(name, asBase) {
+  const inst = state.instances.find(i => i.name === name);
   state.backupFor = name;
-  $("bkTitle").textContent = `Back up ${name}`;
+  state.backupAsBase = !!asBase;
+  $("bkTitle").textContent = asBase ? `Save ${name} as base installation` : `Back up ${name}`;
+  $("bkHelp").textContent = asBase
+    ? `Saves ${name}'s data with its BMP version (${inst ? inst.version : ""}), memory and feature toggles. `
+      + "New instance… then builds a fresh instance from it in about half a minute. BMP stops for a few seconds."
+    : "BMP stops for a short while, its data volume is copied, then BMP starts again.";
+  $("bkGo").textContent = asBase ? "Save as base" : "Back up now";
   $("bkNote").value = "";
+  $("bkNote").placeholder = asBase ? `e.g. ${name} with GRC 3.7 config` : "e.g. before GRC 3.7 deploy";
   $("bkDlg").showModal();
   $("bkNote").focus();
+}
+
+// ---------------------------------------------------------------- new instance from a base
+async function openNew() {
+  let d;
+  try { d = await api("GET", "/api/bases"); } catch (e) { toast(e.message); return; }
+  state.bases = d.bases;
+  if (!d.bases.length) {
+    toast("No base installation yet. Use Save as base installation… in an instance's ⋮ menu first.");
+    return;
+  }
+  $("nbBase").innerHTML = d.bases.map((b, k) =>
+    `<option value="${k}">${esc(b.base_from || b.group)} · ${esc(shortDate(b.created))} · ${esc(b.version)}${b.note ? " · " + esc(b.note) : ""}${b.image_here ? "" : " (image missing)"}</option>`).join("");
+  $("nbName").value = d.new_name;
+  $("nbPort").value = d.port;
+  updateNew();
+  $("nbDlg").showModal();
+  $("nbName").focus();
+}
+function updateNew() {
+  const b = (state.bases || [])[+$("nbBase").value];
+  const n = $("nbName").value.trim(), p = +$("nbPort").value;
+  const nameOk = /^[a-z0-9][a-z0-9_-]{0,40}$/.test(n);
+  const clash = state.instances.some(i => i.name === n);
+  $("nbHelp").textContent = !nameOk ? "Lower-case letters, digits, - and _ only." : clash ? `${n} already exists.` : "";
+  $("nbWarn").textContent = b && !b.image_here
+    ? `BMP ${b.version} is not on this PC. Get it with bmp_local.py up --version ${b.version} first.` : "";
+  $("nbGo").disabled = !b || !b.image_here || !nameOk || clash || !(p > 1024 && p < 65536);
+}
+
+// ---------------------------------------------------------------- change a BMP user's password
+function openPassword(name) {
+  state.passwordFor = name;
+  $("pwTitle").textContent = `Reset admin password on ${name}`;
+  $("pwNew").value = ""; $("pwNew2").value = "";
+  $("pwHelp").textContent = "";
+  $("pwGo").disabled = true;
+  $("pwDlg").showModal();
+  $("pwNew").focus();
+}
+function updatePassword() {
+  const nw = $("pwNew").value, n2 = $("pwNew2").value;
+  let msg = "";
+  if (nw && nw.length < 8) msg = "At least 8 characters.";
+  else if (n2 && nw !== n2) msg = "The two passwords differ.";
+  $("pwHelp").textContent = msg;
+  $("pwGo").disabled = !!msg || !nw || nw !== n2;
 }
 
 document.addEventListener("click", async ev => {
@@ -698,6 +966,20 @@ document.addEventListener("click", async ev => {
   try {
     if (t.dataset.backup) {
       openBackup(t.dataset.backup);
+    } else if (t.dataset.password) {
+      openPassword(t.dataset.password);
+    } else if (t.dataset.savebase) {
+      openBackup(t.dataset.savebase, true);
+    } else if (t.dataset.version) {
+      await openVersion(t.dataset.version);
+    } else if (t.dataset.imgdel) {
+      if (!confirm(`Delete the BMP image ${t.dataset.imgdel} from this PC? You can pull it again later.`)) return;
+      await api("DELETE", `/api/images/${encodeURIComponent(t.dataset.imgdel)}`);
+      await loadLocalImages();
+    } else if (t.dataset.duplicate) {
+      await openDuplicate(t.dataset.duplicate);
+    } else if (t.dataset.remove) {
+      openRemove(t.dataset.remove);
     } else if (t.dataset.power) {
       const name = t.dataset.inst, action = t.dataset.power;
       const why = action === "start" ? "" : " Users of this BMP lose their session.";
@@ -731,15 +1013,87 @@ document.addEventListener("click", async ev => {
   } catch (e) { toast(e.message); t.disabled = false; }
 });
 
+document.getElementById("vSelect").addEventListener("change", updateVersion);
+document.getElementById("vConfirm").addEventListener("input", updateVersion);
+document.getElementById("vCancel").addEventListener("click", () => document.getElementById("vDlg").close());
+document.getElementById("vForm").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  try {
+    await api("POST", `/api/instances/${encodeURIComponent(state.versionFor)}/version`,
+      { tag: document.getElementById("vSelect").value, confirm: document.getElementById("vConfirm").value });
+    document.getElementById("vDlg").close();
+    await refreshJobs(); await refreshAll();
+  } catch (e) { toast(e.message); }
+});
+document.getElementById("dupName").addEventListener("input", updateDuplicate);
+document.getElementById("dupPort").addEventListener("input", updateDuplicate);
+document.getElementById("dupCancel").addEventListener("click", () => document.getElementById("dupDlg").close());
+document.getElementById("dupForm").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  try {
+    await api("POST", `/api/instances/${encodeURIComponent(state.dupFor)}/duplicate`,
+      { new_name: document.getElementById("dupName").value.trim(), port: +document.getElementById("dupPort").value });
+    document.getElementById("dupDlg").close();
+    await refreshJobs(); await refreshAll();
+  } catch (e) { toast(e.message); }
+});
+document.getElementById("rmConfirm").addEventListener("input", () => {
+  document.getElementById("rmGo").disabled = document.getElementById("rmConfirm").value !== state.removeFor;
+});
+document.getElementById("rmCancel").addEventListener("click", () => document.getElementById("rmDlg").close());
+document.getElementById("rmForm").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  try {
+    await api("POST", `/api/instances/${encodeURIComponent(state.removeFor)}/remove`,
+      { confirm: document.getElementById("rmConfirm").value });
+    document.getElementById("rmDlg").close();
+    await refreshJobs(); await refreshAll();
+  } catch (e) { toast(e.message); }
+});
 document.getElementById("bkCancel").addEventListener("click", () => document.getElementById("bkDlg").close());
 document.getElementById("bkForm").addEventListener("submit", async ev => {
   ev.preventDefault();
   const name = state.backupFor;
   try {
-    await api("POST", `/api/instances/${encodeURIComponent(name)}/backup`, { note: document.getElementById("bkNote").value });
+    await api("POST", `/api/instances/${encodeURIComponent(name)}/${state.backupAsBase ? "base" : "backup"}`,
+      { note: document.getElementById("bkNote").value });
     document.getElementById("bkDlg").close();
     await refreshJobs(); await refreshAll();
   } catch (e) { toast(e.message); }
+});
+document.getElementById("openNew").addEventListener("click", openNew);
+// "Running only" is a per-browser preference; storage can be unavailable, so the page works without it
+try { document.getElementById("runningOnly").checked = localStorage.getItem("lbm.runningOnly") === "1"; } catch (e) { /* ignore */ }
+document.getElementById("runningOnly").addEventListener("change", ev => {
+  try { localStorage.setItem("lbm.runningOnly", ev.target.checked ? "1" : "0"); } catch (e) { /* ignore */ }
+  closeMenu(); renderInstances();
+});
+["nbBase", "nbName", "nbPort"].forEach(id => document.getElementById(id).addEventListener("input", updateNew));
+document.getElementById("nbCancel").addEventListener("click", () => document.getElementById("nbDlg").close());
+document.getElementById("nbForm").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const b = state.bases[+document.getElementById("nbBase").value];
+  try {
+    await api("POST", "/api/instances-new", { base_group: b.group, base_id: b.id,
+      new_name: document.getElementById("nbName").value.trim(), port: +document.getElementById("nbPort").value });
+    document.getElementById("nbDlg").close();
+    await refreshJobs(); await refreshAll();
+  } catch (e) { toast(e.message); }
+});
+["pwNew", "pwNew2"].forEach(id => document.getElementById(id).addEventListener("input", updatePassword));
+document.getElementById("pwCancel").addEventListener("click", () => document.getElementById("pwDlg").close());
+document.getElementById("pwForm").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const g = id => document.getElementById(id);
+  g("pwGo").disabled = true;
+  try {
+    const r = await api("POST", `/api/instances/${encodeURIComponent(state.passwordFor)}/reset-admin`,
+      { new: g("pwNew").value });
+    ["pwNew", "pwNew2"].forEach(id => { g(id).value = ""; });
+    g("pwDlg").close();
+    toast(r.verified ? `Admin password on ${r.instance} reset; signing in with it works.`
+                     : `Admin password on ${r.instance} reset. ${r.note}`, r.verified);
+  } catch (e) { g("pwHelp").textContent = e.message; g("pwGo").disabled = false; }
 });
 document.getElementById("tgList").addEventListener("change", updateToggleSummary);
 document.getElementById("tgAccess").addEventListener("change", updateToggleSummary);
@@ -899,7 +1253,7 @@ $("openUpload").addEventListener("click", () => {
 });
 $("upClose").addEventListener("click", () => $("upDlg").close());
 
-refreshAll(); refreshJobs();
+refreshAll(); refreshJobs(); loadLocalImages();
 setInterval(refreshJobs, 2500);
 setInterval(refreshAll, 15000);
 </script>
